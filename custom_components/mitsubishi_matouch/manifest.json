@@ -7,7 +7,7 @@
       "connectable": true
     }
   ],
-  "codeowners": ["@cyaneous"],
+  "codeowners": ["@yewenkai"],
   "config_flow": true,
   "dependencies": ["bluetooth_adapters"],
   "documentation": "https://github.com/yewenkai/ha-mitsubishi-melremo-par40maac",
@@ -16,5 +16,5 @@
   "issue_tracker": "https://github.com/yewenkai/ha-mitsubishi-melremo-par40maac/issues",
   "loggers": ["mitsubishi_matouch"],
   "requirements": ["bleak-esphome>=2.12.0"],
-  "version": "0.6.4"
+  "version": "0.6.5"
 }
