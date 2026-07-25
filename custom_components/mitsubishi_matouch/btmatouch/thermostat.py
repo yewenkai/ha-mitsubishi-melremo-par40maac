@@ -593,9 +593,11 @@ class Thermostat:
                     return response_bytes
                 case _MAResult.IN_MENUS:
                     raise MAResponseException(f"Failure result received: {response_header.result} - thermostat in menus?")
+                case _MAResult.RESTART_JOB:
+                    raise MAResponseException("Thermostat requested a session restart")
+                case _MAResult.RETRY:
+                    raise MAResponseException("Thermostat requested a retry")
                 case _MAResult.BAD_PIN:
-                    raise MAAuthException("Failure result received: Incorrect PIN?")
-                case _MAResult.UNKNOWN_3_BAD_PIN:
                     raise MAAuthException("Failure result received: Incorrect PIN?")
                 case _:
                     raise MAResponseException(f"Failure result received: {response_header.result}")

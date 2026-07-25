@@ -108,20 +108,44 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
 
         match status.operation_mode:
             case MAOperationMode.AUTO:
-                self._attr_min_temp = status.min_auto_temperature
-                self._attr_max_temp = status.max_auto_temperature
+                self._attr_min_temp = (
+                    status.min_auto_temperature
+                    if status.min_auto_temperature is not None
+                    else MA_MIN_TEMP
+                )
+                self._attr_max_temp = (
+                    status.max_auto_temperature
+                    if status.max_auto_temperature is not None
+                    else MA_MAX_TEMP
+                )
                 self._attr_target_temperature = None
                 self._attr_target_temperature_high = status.cool_setpoint
                 self._attr_target_temperature_low = status.heat_setpoint
             case MAOperationMode.HEAT:
-                self._attr_min_temp = status.min_heat_temperature
-                self._attr_max_temp = status.max_heat_temperature
+                self._attr_min_temp = (
+                    status.min_heat_temperature
+                    if status.min_heat_temperature is not None
+                    else MA_MIN_TEMP
+                )
+                self._attr_max_temp = (
+                    status.max_heat_temperature
+                    if status.max_heat_temperature is not None
+                    else MA_MAX_TEMP
+                )
                 self._attr_target_temperature = status.heat_setpoint
                 self._attr_target_temperature_high = None
                 self._attr_target_temperature_low = None
             case MAOperationMode.COOL | MAOperationMode.DRY:
-                self._attr_min_temp = status.min_cool_temperature
-                self._attr_max_temp = status.max_cool_temperature
+                self._attr_min_temp = (
+                    status.min_cool_temperature
+                    if status.min_cool_temperature is not None
+                    else MA_MIN_TEMP
+                )
+                self._attr_max_temp = (
+                    status.max_cool_temperature
+                    if status.max_cool_temperature is not None
+                    else MA_MAX_TEMP
+                )
                 self._attr_target_temperature = status.cool_setpoint
                 self._attr_target_temperature_high = None
                 self._attr_target_temperature_low = None
@@ -146,15 +170,43 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         if status is None or status.operation_mode is MAOperationMode.OFF:
             return HVACAction.OFF
 
+        if status.room_temperature is None:
+            return HVACAction.IDLE
+
         match status.operation_mode:
             case MAOperationMode.AUTO:
-                return HVACAction.HEATING if status.room_temperature <= status.heat_setpoint else HVACAction.COOLING if status.room_temperature >= status.cool_setpoint else HVACAction.IDLE
+                if (
+                    status.heat_setpoint is not None
+                    and status.room_temperature <= status.heat_setpoint
+                ):
+                    return HVACAction.HEATING
+                if (
+                    status.cool_setpoint is not None
+                    and status.room_temperature >= status.cool_setpoint
+                ):
+                    return HVACAction.COOLING
+                return HVACAction.IDLE
             case MAOperationMode.HEAT:
-                return HVACAction.HEATING if status.room_temperature <= status.heat_setpoint else HVACAction.IDLE
+                return (
+                    HVACAction.HEATING
+                    if status.heat_setpoint is not None
+                    and status.room_temperature <= status.heat_setpoint
+                    else HVACAction.IDLE
+                )
             case MAOperationMode.COOL:
-                return HVACAction.COOLING if status.room_temperature >= status.cool_setpoint else HVACAction.IDLE
+                return (
+                    HVACAction.COOLING
+                    if status.cool_setpoint is not None
+                    and status.room_temperature >= status.cool_setpoint
+                    else HVACAction.IDLE
+                )
             case MAOperationMode.DRY:
-                return HVACAction.DRYING if status.room_temperature >= status.cool_setpoint else HVACAction.IDLE
+                return (
+                    HVACAction.DRYING
+                    if status.cool_setpoint is not None
+                    and status.room_temperature >= status.cool_setpoint
+                    else HVACAction.IDLE
+                )
             case _:
                 return HVACAction.IDLE
 

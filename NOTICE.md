@@ -19,4 +19,8 @@ This repository adds and documents changes verified against a Mitsubishi Electri
 
 Protocol analysis and implementation updates were completed with the assistance of Codex and OpenAI.
 
-This project is intended for non-commercial learning, research, interoperability, and personal automation on authorized equipment only. It is not affiliated with Mitsubishi Electric and must not be used to access, interfere with, bypass security controls on, or impair any system without explicit authorization.
+This project is intended for learning, research, interoperability, and
+automation on authorized equipment. Use and distribution are governed by the
+MIT License. It is not affiliated with Mitsubishi Electric and must not be used
+to access, interfere with, bypass security controls on, or impair any system
+without explicit authorization.

@@ -1,5 +1,7 @@
 # Mitsubishi MELRemo PAR-40MAAC for Home Assistant
 
+[![许可证：MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 [English](README.md)
 
 这是一个用于 Home Assistant 的三菱电机有线面板蓝牙控制实验项目，目标是通过 MELRemo（也常被写作 MEL Remo）蓝牙协议控制空调。
@@ -10,9 +12,13 @@
 
 ## 免责声明
 
-本项目仅用于非商业目的下的学习、研究、互操作验证和个人自有设备自动化控制。
+本项目主要用于学习、研究、互操作验证，以及对自有或已获授权设备进行自动化
+控制；项目的使用与分发以文末 MIT 许可证为准。
 
 本项目与 Mitsubishi Electric（三菱电机）及其关联公司不存在从属、授权、赞助或官方支持关系。Mitsubishi Electric、MELRemo、MEL Remo、MA Touch 等名称可能是其各自权利人的商标。
+
+为避免使人误认为这是官方项目，本仓库不再把 Mitsubishi Electric 企业 Logo
+作为 Home Assistant 集成品牌图片随项目发布。
 
 请不要使用本项目访问、干扰、破坏、绕过安全控制或操作任何你不拥有且未获得明确授权的计算机系统、楼宇系统、暖通空调系统、蓝牙设备或网络。本项目无意攻击、侵入或损害三菱电机系统或任何第三方系统。
 
@@ -125,6 +131,9 @@ Home Assistant 中的 climate 实体目前支持：
 使用集成启动时选中的代理。短时间内相关的温度、风速和风向操作会在同一个
 已认证 BLE 会话中执行，以减少重复建连。
 
+Home Assistant 的集成菜单还可以下载诊断信息，其中包含最近一次解析状态、
+连接错误及固件信息；面板 PIN 会被脱敏。
+
 ## 实际应用场景
 
 空调接入 Home Assistant 并形成 climate 实体后，可以继续和 Home Assistant 的其他集成、自动化能力配合使用。
@@ -210,8 +219,13 @@ tools/melremo_capture/decode_frames.py captures/melremo/att.tsv > captures/melre
 - 如果提示 PIN 错误，重新在面板上查看当前 PIN。
 - 如果能连接但不能控制，开启 `custom_components.mitsubishi_matouch` debug 日志并抓取 `SND` / `RCV`。
 
-## 致谢与授权
+## 致谢
 
 本项目基于 MIT 协议项目 [cyaneous/hass-mitsubishi_matouch](https://github.com/cyaneous/hass-mitsubishi_matouch) 修改而来，保留原项目授权声明。
 
 感谢原作者提供 Home Assistant 集成框架、实体模型、蓝牙发现和控制结构。本项目主要补充 `PAR-40MAAC` / MELRemo 实测协议修正、ESPHome Bluetooth Proxy 使用说明和抓包工具。
+
+## MIT 许可证
+
+本项目以 [MIT License](LICENSE) 发布，并在仓库中保留
+`cyaneous/hass-mitsubishi_matouch` 原项目的版权与许可证声明。

@@ -1,5 +1,7 @@
 # Mitsubishi MELRemo PAR-40MAAC for Home Assistant
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 [中文说明](README-zh.md)
 
 This is an experimental Home Assistant custom integration for controlling Mitsubishi Electric wired controller panels over Bluetooth through the MELRemo, also written as MEL Remo, protocol.
@@ -10,9 +12,14 @@ The protocol analysis, code changes, and documentation were completed on real ha
 
 ## Disclaimer
 
-This project is provided for non-commercial learning, research, interoperability, and personal automation on equipment you own or are authorized to operate.
+This project is intended for learning, research, interoperability, and
+automation on equipment you own or are authorized to operate. Use and
+distribution are governed by the MIT License below.
 
 It is not affiliated with, endorsed by, sponsored by, or supported by Mitsubishi Electric or any of its affiliates. Mitsubishi Electric, MELRemo, MEL Remo, MA Touch, and related names may be trademarks of their respective owners.
+
+To avoid suggesting official affiliation, this repository does not ship the
+Mitsubishi Electric corporate logo as Home Assistant brand artwork.
 
 Do not use this project to access, interfere with, damage, bypass security controls on, or operate any computer system, building system, HVAC system, Bluetooth device, or network that you do not own or have explicit permission to use. This project is not intended to attack, intrude into, or impair Mitsubishi Electric systems or any third-party system.
 
@@ -133,6 +140,10 @@ Proxy availability changes instead of keeping the proxy selected at startup.
 Related temperature, fan, and vane changes are queued briefly and applied in
 the same authenticated BLE session to reduce connection churn.
 
+Home Assistant's integration menu also provides a diagnostics download with
+the latest decoded status, connection error and firmware information. The
+thermostat PIN is redacted.
+
 ## Practical Use Cases
 
 After the air conditioner is available as a Home Assistant climate entity, it can be combined with other Home Assistant integrations and automations.
@@ -227,8 +238,14 @@ The focus of this project is to integrate BLE-capable MA Remote panels through t
 - If the setup reports a PIN error, check the current PIN on the panel again.
 - If the integration connects but cannot control the unit, enable debug logging for `custom_components.mitsubishi_matouch` and inspect `SND` / `RCV` logs.
 
-## Credits And License
+## Credits
 
 This project is derived from the MIT-licensed [cyaneous/hass-mitsubishi_matouch](https://github.com/cyaneous/hass-mitsubishi_matouch) project and preserves the original license notice.
 
 Thanks to the original author for the Home Assistant integration framework, entity model, Bluetooth discovery code, and MA Touch control model. This repository mainly adds `PAR-40MAAC` / MELRemo protocol fixes, ESPHome Bluetooth Proxy notes, capture helpers, and bilingual documentation.
+
+## License
+
+This project is distributed under the [MIT License](LICENSE). The original
+copyright and license notice from `cyaneous/hass-mitsubishi_matouch` are
+preserved in the repository.

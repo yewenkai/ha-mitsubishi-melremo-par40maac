@@ -92,9 +92,10 @@ class _MAResult(EnumBase):
     """Result enumeration."""
 
     SUCCESS = 0x00
-    BAD_PIN = 0x02
+    RESTART_JOB = 0x02
+    RETRY = 0x08
     IN_MENUS = 0x09
-    UNKNOWN_3_BAD_PIN = 0x0a
+    BAD_PIN = 0x0a
 
 
 class _MAOperationModeFlags(FlagsEnumBase):
