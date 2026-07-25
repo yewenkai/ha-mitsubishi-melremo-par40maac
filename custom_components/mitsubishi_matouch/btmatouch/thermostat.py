@@ -122,6 +122,15 @@ class Thermostat:
 
         return self._software_version
 
+    def update_ble_device(self, ble_device: BLEDevice) -> None:
+        """Update the connection path used for the next BLE session."""
+
+        if self.is_connected:
+            raise MAStateException("Cannot update BLE device while connected")
+
+        self._ble_device = ble_device
+        self._mac_address = ble_device.address
+
     async def async_connect(self) -> None:
         """Connect to the thermostat.
 
@@ -402,6 +411,44 @@ class Thermostat:
             flags_c=0x02,
             vane_mode=vane_mode
         )
+
+    async def async_apply_controls(
+        self,
+        *,
+        current_operation_mode: MAOperationMode | None = None,
+        operation_mode: MAOperationMode | None = None,
+        cool_setpoint: float | None = None,
+        heat_setpoint: float | None = None,
+        fan_mode: MAFanMode | None = None,
+        vane_mode: MAVaneMode | None = None,
+    ) -> None:
+        """Apply queued controls in one authenticated BLE session."""
+
+        if operation_mode is not None:
+            await self.async_set_operation_mode(operation_mode)
+
+        if heat_setpoint is not None:
+            await self.async_set_heat_setpoint(heat_setpoint)
+        if cool_setpoint is not None:
+            await self.async_set_cool_setpoint(cool_setpoint)
+
+        effective_operation_mode = operation_mode or current_operation_mode
+        if fan_mode is not None and effective_operation_mode is None:
+            effective_operation_mode = (await self.async_get_status()).operation_mode
+
+        if fan_mode is not None:
+            await self._async_write_control_request(
+                flags_c=0x01,
+                operation_mode_flags=(
+                    self._control_flags_for_operation_mode(effective_operation_mode)
+                    if effective_operation_mode is not None
+                    else _MAOperationModeFlags.NONE
+                ),
+                fan_mode=fan_mode,
+            )
+
+        if vane_mode is not None:
+            await self.async_set_vane_mode(vane_mode)
 
     ### Internal ###
 

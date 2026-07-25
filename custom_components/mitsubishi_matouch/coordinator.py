@@ -1,21 +1,30 @@
 """Data update coordinator for Mitsubishi MA Touch thermostats."""
 
+import asyncio
 import logging
 from datetime import timedelta
 from dataclasses import replace
 
+from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed, ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from bleak.backends.device import BLEDevice
 
 from .btmatouch.const import MAOperationMode, MAFanMode, MAVaneMode
 from .btmatouch.thermostat import Status, Thermostat
-from .btmatouch.exceptions import MAException, MAAuthException, MAControlRequestFailedException
+from .btmatouch.exceptions import (
+    MAAuthException,
+    MAConnectionException,
+    MAControlRequestFailedException,
+    MAException,
+)
 
 from .models import MAConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+CONTROL_DEBOUNCE_SECONDS = 0.25
 
 
 class MACoordinator(DataUpdateCoordinator):
@@ -42,11 +51,14 @@ class MACoordinator(DataUpdateCoordinator):
             pin=int(pin, 16),
             ble_device=ble_device,
         )
+        self._mac_address = ble_device.address
         self._target_heat_setpoint: float | None = None
         self._target_cool_setpoint: float | None = None
         self._target_operation_mode: MAOperationMode | None = None
         self._target_fan_mode: MAFanMode | None = None
         self._target_vane_mode: MAVaneMode | None = None
+        self._control_generation = 0
+        self._control_refresh_task: asyncio.Task[None] | None = None
 
     @property
     def firmware_version(self) ->  str | None:
@@ -78,50 +90,44 @@ class MACoordinator(DataUpdateCoordinator):
         """
 
         try:
+            ble_device = bluetooth.async_ble_device_from_address(
+                self.hass,
+                self._mac_address.upper(),
+                connectable=True,
+            )
+            if ble_device is None:
+                raise MAConnectionException(
+                    "Thermostat is not currently reachable through a connectable Bluetooth adapter"
+                )
+            self._thermostat.update_ble_device(ble_device)
+
             # Note: asyncio.TimeoutError and aiohttp.ClientError are already
             # handled by the data update coordinator.
             async with self._thermostat as thermostat:
-                # Process pending control updates. Clear queued values only after
-                # successful write so transient failures can be retried.
-                if (heat_setpoint := self._target_heat_setpoint) is not None:
-                    try:
-                        await thermostat.async_set_heat_setpoint(heat_setpoint)
-                        self._target_heat_setpoint = None
-                    except MAControlRequestFailedException:
-                        self._target_heat_setpoint = None
-                        raise
+                targets = (
+                    self._target_heat_setpoint,
+                    self._target_cool_setpoint,
+                    self._target_operation_mode,
+                    self._target_fan_mode,
+                    self._target_vane_mode,
+                )
 
-                if (cool_setpoint := self._target_cool_setpoint) is not None:
-                    try:
-                        await thermostat.async_set_cool_setpoint(cool_setpoint)
-                        self._target_cool_setpoint = None
-                    except MAControlRequestFailedException:
-                        self._target_cool_setpoint = None
-                        raise
-
-                if (operation_mode := self._target_operation_mode) is not None:
-                    try:
-                        await thermostat.async_set_operation_mode(operation_mode)
-                        self._target_operation_mode = None
-                    except MAControlRequestFailedException:
-                        self._target_operation_mode = None
-                        raise
-
-                if (fan_mode := self._target_fan_mode) is not None:
-                    try:
-                        await thermostat.async_set_fan_mode(fan_mode)
-                        self._target_fan_mode = None
-                    except MAControlRequestFailedException:
-                        self._target_fan_mode = None
-                        raise
-
-                if (vane_mode := self._target_vane_mode) is not None:
-                    try:
-                        await thermostat.async_set_vane_mode(vane_mode)
-                        self._target_vane_mode = None
-                    except MAControlRequestFailedException:
-                        self._target_vane_mode = None
-                        raise
+                try:
+                    await thermostat.async_apply_controls(
+                        current_operation_mode=(
+                            self.data.operation_mode if self.data is not None else None
+                        ),
+                        heat_setpoint=targets[0],
+                        cool_setpoint=targets[1],
+                        operation_mode=targets[2],
+                        fan_mode=targets[3],
+                        vane_mode=targets[4],
+                    )
+                except MAControlRequestFailedException:
+                    self._clear_applied_targets(targets)
+                    raise
+                else:
+                    self._clear_applied_targets(targets)
 
                 status = await thermostat.async_get_status()
                 return self._apply_pending_targets_to_status(status)
@@ -134,6 +140,29 @@ class MACoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Control request failed: {ex}") from ex
         except MAException as ex:
             raise UpdateFailed(f"Error communicating with thermostat: {ex}") from ex
+
+    def _clear_applied_targets(
+        self,
+        targets: tuple[
+            float | None,
+            float | None,
+            MAOperationMode | None,
+            MAFanMode | None,
+            MAVaneMode | None,
+        ],
+    ) -> None:
+        """Clear targets that were not replaced while the BLE request was running."""
+
+        attributes = (
+            "_target_heat_setpoint",
+            "_target_cool_setpoint",
+            "_target_operation_mode",
+            "_target_fan_mode",
+            "_target_vane_mode",
+        )
+        for attribute, target in zip(attributes, targets, strict=True):
+            if getattr(self, attribute) == target:
+                setattr(self, attribute, None)
 
     def _apply_optimistic_update(self, **changes) -> None:
         """Apply optimistic status changes to coordinator data."""
@@ -165,53 +194,98 @@ class MACoordinator(DataUpdateCoordinator):
 
         return replace(status, **changes)
 
-    def _raise_if_control_request_failed(self) -> None:
-        """Raise control request failures from the latest refresh for service handling."""
+    def _raise_if_request_failed(self) -> None:
+        """Raise request failures from the latest refresh for service handling."""
 
         last_exception = self.last_exception
         if last_exception is None:
             return
 
         root_exception = last_exception.__cause__ or last_exception
-        if isinstance(root_exception, MAControlRequestFailedException):
+        if isinstance(root_exception, MAException):
             raise root_exception
+
+    async def _async_request_control_refresh(self) -> None:
+        """Coalesce controls arriving at nearly the same time into one BLE session."""
+
+        task = self._control_refresh_task
+        if task is None or task.done():
+            task = self.config_entry.async_create_task(
+                self.hass,
+                self._async_debounced_control_refresh(),
+                "Mitsubishi MELRemo control refresh",
+            )
+            self._control_refresh_task = task
+
+        await asyncio.shield(task)
+        self._raise_if_request_failed()
+
+    async def _async_debounced_control_refresh(self) -> None:
+        """Wait briefly for related control changes before refreshing."""
+
+        await asyncio.sleep(CONTROL_DEBOUNCE_SECONDS)
+        while True:
+            generation = self._control_generation
+            await self.async_request_refresh()
+            if generation == self._control_generation:
+                return
+
+    async def async_set_targets(
+        self,
+        *,
+        heat_setpoint: float | None = None,
+        cool_setpoint: float | None = None,
+        operation_mode: MAOperationMode | None = None,
+        fan_mode: MAFanMode | None = None,
+        vane_mode: MAVaneMode | None = None,
+    ) -> None:
+        """Queue one or more controls and apply them in one refresh."""
+
+        changes: dict[str, float | MAOperationMode | MAFanMode | MAVaneMode] = {}
+        if heat_setpoint is not None:
+            self._target_heat_setpoint = heat_setpoint
+            changes["heat_setpoint"] = heat_setpoint
+        if cool_setpoint is not None:
+            self._target_cool_setpoint = cool_setpoint
+            changes["cool_setpoint"] = cool_setpoint
+        if operation_mode is not None:
+            self._target_operation_mode = operation_mode
+            changes["operation_mode"] = operation_mode
+        if fan_mode is not None:
+            self._target_fan_mode = fan_mode
+            changes["fan_mode"] = fan_mode
+        if vane_mode is not None:
+            self._target_vane_mode = vane_mode
+            changes["vane_mode"] = vane_mode
+
+        if not changes:
+            return
+
+        self._control_generation += 1
+        self._apply_optimistic_update(**changes)
+        await self._async_request_control_refresh()
 
     async def async_set_heat_setpoint(self, temperature: float) -> None:
         """Sets the heat setpoint."""
 
-        self._target_heat_setpoint = temperature
-        self._apply_optimistic_update(heat_setpoint=temperature)
-        await self.async_request_refresh()
-        self._raise_if_control_request_failed()
+        await self.async_set_targets(heat_setpoint=temperature)
 
     async def async_set_cool_setpoint(self, temperature: float) -> None:
         """Sets the cool setpoint."""
 
-        self._target_cool_setpoint = temperature
-        self._apply_optimistic_update(cool_setpoint=temperature)
-        await self.async_request_refresh()
-        self._raise_if_control_request_failed()
+        await self.async_set_targets(cool_setpoint=temperature)
 
     async def async_set_operation_mode(self, operation_mode: MAOperationMode) -> None:
         """Sets the operation mode."""
 
-        self._target_operation_mode = operation_mode
-        self._apply_optimistic_update(operation_mode=operation_mode)
-        await self.async_request_refresh()
-        self._raise_if_control_request_failed()
+        await self.async_set_targets(operation_mode=operation_mode)
 
     async def async_set_fan_mode(self, fan_mode: MAFanMode) -> None:
         """Sets the fan mode."""
 
-        self._target_fan_mode = fan_mode
-        self._apply_optimistic_update(fan_mode=fan_mode)
-        await self.async_request_refresh()
-        self._raise_if_control_request_failed()
+        await self.async_set_targets(fan_mode=fan_mode)
 
     async def async_set_vane_mode(self, vane_mode: MAVaneMode) -> None:
         """Sets the vane mode."""
 
-        self._target_vane_mode = vane_mode
-        self._apply_optimistic_update(vane_mode=vane_mode)
-        await self.async_request_refresh()
-        self._raise_if_control_request_failed()
+        await self.async_set_targets(vane_mode=vane_mode)

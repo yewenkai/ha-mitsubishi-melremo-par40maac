@@ -13,12 +13,11 @@ from homeassistant.components.climate import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_HALVES, UnitOfTemperature
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.components.climate.const import SWING_ON, SWING_OFF
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo, format_mac
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .btmatouch.const import MA_MIN_TEMP, MA_MAX_TEMP, MAOperationMode, MAVaneMode
+from .btmatouch.const import MA_MIN_TEMP, MA_MAX_TEMP, MAOperationMode
 from .btmatouch.exceptions import MAException
 
 from .coordinator import MACoordinator
@@ -32,6 +31,8 @@ from .const import (
     HA_TO_MA_HVAC,
     MA_TO_HA_FAN,
     HA_TO_MA_FAN,
+    MA_TO_HA_VANE,
+    HA_TO_MA_VANE,
 )
 
 
@@ -71,7 +72,7 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     _attr_max_temp = MA_MAX_TEMP
     _attr_hvac_modes = list(HA_TO_MA_HVAC.keys())
     _attr_fan_modes = list(HA_TO_MA_FAN.keys())
-    _attr_swing_modes = [SWING_ON, SWING_OFF]
+    _attr_swing_modes = list(HA_TO_MA_VANE.keys())
 
     _attr_hvac_mode: HVACMode | None = None
     _attr_hvac_action: HVACAction | None = None
@@ -133,7 +134,7 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         self._attr_hvac_action = self._get_current_hvac_action()
         self._attr_current_temperature = status.room_temperature
         self._attr_fan_mode = MA_TO_HA_FAN[status.fan_mode]
-        self._attr_swing_mode = SWING_ON if status.vane_mode is MAVaneMode.SWING else SWING_OFF
+        self._attr_swing_mode = MA_TO_HA_VANE[status.vane_mode]
 
         super()._handle_coordinator_update()
 
@@ -163,7 +164,7 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         status = self.coordinator.data
 
         try:
-            if temperature := kwargs.get(ATTR_TEMPERATURE):
+            if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
                 match status.operation_mode:
                     case MAOperationMode.HEAT:
                         await self.coordinator.async_set_heat_setpoint(temperature)
@@ -171,10 +172,14 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
                         await self.coordinator.async_set_cool_setpoint(temperature)
                     case _:
                         raise ServiceValidationError("Target setpoint is ambiguous in this mode")
-            if temperature := kwargs.get(ATTR_TARGET_TEMP_LOW):
-                await self.coordinator.async_set_heat_setpoint(temperature)
-            if temperature := kwargs.get(ATTR_TARGET_TEMP_HIGH):
-                await self.coordinator.async_set_cool_setpoint(temperature)
+
+            target_low = kwargs.get(ATTR_TARGET_TEMP_LOW)
+            target_high = kwargs.get(ATTR_TARGET_TEMP_HIGH)
+            if target_low is not None or target_high is not None:
+                await self.coordinator.async_set_targets(
+                    heat_setpoint=target_low,
+                    cool_setpoint=target_high,
+                )
         except MAException as ex:
             raise ServiceValidationError(f"Failed to set temperature: {ex}") from ex
         except ValueError as ex:
@@ -200,7 +205,6 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         """Set new target swing operation."""
 
         try:
-            vane_mode = MAVaneMode.SWING if swing_mode == SWING_ON else MAVaneMode.AUTO
-            await self.coordinator.async_set_vane_mode(vane_mode)
+            await self.coordinator.async_set_vane_mode(HA_TO_MA_VANE[swing_mode])
         except MAException as ex:
             raise ServiceValidationError(f"Failed to set swing mode: {ex}") from ex

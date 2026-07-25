@@ -118,6 +118,21 @@ Do not commit a real `secrets.yaml` file.
 
 If the PIN was changed, always use the PIN currently shown by the panel.
 
+## Supported Controls
+
+The Home Assistant climate entity currently supports:
+
+- Power and operation modes: auto, heat, cool, dry, and fan only
+- Heating and cooling setpoints, including the automatic-mode temperature range
+- Fan modes: auto, quiet, low, medium, and high
+- Vane modes: auto, fixed positions 1 through 5, and swing
+
+Before every BLE session, the integration asks Home Assistant for the currently
+best connectable Bluetooth path. This allows it to follow ESPHome Bluetooth
+Proxy availability changes instead of keeping the proxy selected at startup.
+Related temperature, fan, and vane changes are queued briefly and applied in
+the same authenticated BLE session to reduce connection churn.
+
 ## Practical Use Cases
 
 After the air conditioner is available as a Home Assistant climate entity, it can be combined with other Home Assistant integrations and automations.

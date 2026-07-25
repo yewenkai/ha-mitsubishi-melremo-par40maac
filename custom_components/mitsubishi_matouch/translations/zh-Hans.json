@@ -1,0 +1,51 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
+    },
+    "flow_title": "三菱 MELRemo {name}",
+    "step": {
+      "user": {
+        "title": "配置空调面板",
+        "data": {
+          "mac": "MAC 地址",
+          "pin": "PIN"
+        }
+      },
+      "bluetooth_confirm": {
+        "title": "配置空调面板",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "invalid_mac_address": "MAC 地址无效",
+      "invalid_pin": "PIN 无效"
+    }
+  },
+  "entity": {
+    "climate": {
+      "matouch": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "quiet": "静音"
+            }
+          },
+          "swing_mode": {
+            "state": {
+              "auto": "自动",
+              "position_1": "位置 1",
+              "position_2": "位置 2",
+              "position_3": "位置 3",
+              "position_4": "位置 4",
+              "position_5": "位置 5",
+              "swing": "摆动"
+            }
+          }
+        }
+      }
+    }
+  }
+}

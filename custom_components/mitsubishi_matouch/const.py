@@ -6,16 +6,23 @@ from homeassistant.components.climate.const import (
     FAN_HIGH,
     FAN_LOW,
     FAN_MEDIUM,
-    FAN_OFF,
 )
 
-from .btmatouch.const import MAOperationMode, MAFanMode
+from .btmatouch.const import MAOperationMode, MAFanMode, MAVaneMode
 
 DOMAIN = "mitsubishi_matouch"
 
 MANUFACTURER = "Mitsubishi Electric"
-DEVICE_MODEL = "MA Touch"
-DEVICE_MODEL_ID = "PAR-CT01MAU"
+DEVICE_MODEL = "MELRemo wired controller"
+DEVICE_MODEL_ID = "PAR-40MAAC"
+
+VANE_AUTO = "auto"
+VANE_POSITION_1 = "position_1"
+VANE_POSITION_2 = "position_2"
+VANE_POSITION_3 = "position_3"
+VANE_POSITION_4 = "position_4"
+VANE_POSITION_5 = "position_5"
+VANE_SWING = "swing"
 
 MA_TO_HA_HVAC: dict[MAOperationMode, HVACMode] = {
     MAOperationMode.OFF: HVACMode.OFF,
@@ -49,6 +56,20 @@ HA_TO_MA_FAN: dict[str, MAFanMode] = {
     FAN_MEDIUM: MAFanMode.MEDIUM,
     FAN_LOW: MAFanMode.LOW,
     "quiet": MAFanMode.QUIET,
+}
+
+MA_TO_HA_VANE: dict[MAVaneMode, str] = {
+    MAVaneMode.AUTO: VANE_AUTO,
+    MAVaneMode.STEP_1: VANE_POSITION_1,
+    MAVaneMode.STEP_2: VANE_POSITION_2,
+    MAVaneMode.STEP_3: VANE_POSITION_3,
+    MAVaneMode.STEP_4: VANE_POSITION_4,
+    MAVaneMode.STEP_5: VANE_POSITION_5,
+    MAVaneMode.SWING: VANE_SWING,
+}
+
+HA_TO_MA_VANE: dict[str, MAVaneMode] = {
+    value: key for key, value in MA_TO_HA_VANE.items()
 }
 
 DEFAULT_SCAN_INTERVAL = 10 # seconds
