@@ -72,4 +72,7 @@ HA_TO_MA_VANE: dict[str, MAVaneMode] = {
     value: key for key, value in MA_TO_HA_VANE.items()
 }
 
-DEFAULT_SCAN_INTERVAL = 10 # seconds
+DEFAULT_SCAN_INTERVAL = 10
+CONF_PERSISTENT = "persistent_connection"
+CONF_INTERVAL = "poll_interval"
+CONF_CAPABILITIES = "detect_capabilities"

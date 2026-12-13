@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from time import monotonic
 from types import TracebackType
 from typing import Self
 
@@ -54,6 +55,10 @@ __all__ = ["Thermostat"]
 _LOGGER = logging.getLogger(__name__)
 
 
+KEEPALIVE_INTERVAL = 8
+IDLE_RELEASE = 75
+
+
 class Thermostat:
     """Representation of a Mitsubishi MA Touch thermostat."""
 
@@ -89,6 +94,14 @@ class Thermostat:
 
         self._conn: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
+        self.persistent = False
+        self._authenticated = False
+        self._closing = False
+        self._idle_task: asyncio.Task | None = None
+        self.sessions = 0
+        self.link_losses = 0
+        self.keepalive_failures = 0
+        self._session_started: float | None = None
         self._gatt_lock = asyncio.Lock()
         self._response_future: asyncio.Future[bytes] | None = None
         self._expected_response_type: int | None = None
@@ -125,7 +138,7 @@ class Thermostat:
     def update_ble_device(self, ble_device: BLEDevice) -> None:
         """Update the connection path used for the next BLE session."""
 
-        if self.is_connected:
+        if self.ready:
             raise MAStateException("Cannot update BLE device while connected")
 
         self._ble_device = ble_device
@@ -457,32 +470,44 @@ class Thermostat:
 
     ### Internal ###
 
+    @property
+    def ready(self) -> bool:
+        """Only reuse authenticated sessions with a live BLE transport."""
+        return self._authenticated and self.is_connected and not self._closing
+
+    @property
+    def uptime(self) -> int | None:
+        if self.ready and self._session_started is not None:
+            return int(monotonic() - self._session_started)
+        return None
+
     async def __aenter__(self) -> Self:
-        """Async context manager enter.
-
-        Connects to the thermostat. After connecting, authentication will be performed.
-
-        Raises:
-            MAStateException: If the thermostat is already connected.
-            MAConnectionException: If the connection fails.
-            MATimeoutException: If the connection times out.
-            MARequestException: If an error occurs while sending a command.
-        """
-
         await self._connection_lock.acquire()
-
         try:
+            self._stop_idle()
+            if self._closing:
+                raise MAStateException("Panel is shutting down")
+            if self.persistent and self.ready:
+                return self
+            if self._session_started is not None:
+                await self._drop_client()
             await self.async_connect()
             await self.async_login(pin=self._pin)
+            self._authenticated = True
+            self.sessions += 1
+            self._session_started = monotonic()
+            return self
         except BaseException:
-            # Cancellation during connect/login must not leave the session locked.
-            await self._release_session()
+            try:
+                await self._drop_client()
+            finally:
+                self._connection_lock.release()
             raise
 
-        return self
-
-    async def _release_session(self) -> None:
-        """Release even a dropped client and discard partial protocol frames."""
+    async def _drop_client(self) -> None:
+        """Caller holds the session lock, including while clearing partial frames."""
+        self._authenticated = False
+        self._session_started = None
         try:
             async with asyncio.timeout(5):
                 await self.async_disconnect()
@@ -498,7 +523,51 @@ class Thermostat:
             self._expected_response_type = None
             self._receive_buffer = b""
             self._receive_length = 0
-            self._connection_lock.release()
+
+    async def _finish(self, *, logout: bool) -> None:
+        try:
+            if logout and self._authenticated and self.is_connected:
+                try:
+                    async with asyncio.timeout(5):
+                        await self.async_logout(pin=self._pin)
+                except (MAException, OSError, BleakError, ConstructError, ValueError) as exc:
+                    _LOGGER.debug("BLE logout failed (%s)", type(exc).__name__)
+        finally:
+            await self._drop_client()
+
+    def _stop_idle(self) -> None:
+        # Called only under the lock. The idle task can only be sleeping or waiting.
+        task, self._idle_task = self._idle_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _idle(self) -> None:
+        """Use a non-mutating GATT read between polls. Never keep an orphan alive."""
+        deadline = monotonic() + IDLE_RELEASE
+        while True:
+            await asyncio.sleep(KEEPALIVE_INTERVAL)
+            async with self._connection_lock:
+                if self._idle_task is not asyncio.current_task():
+                    return
+                if not self.ready or monotonic() >= deadline:
+                    await self._finish(logout=self.ready)
+                    return
+                try:
+                    async with asyncio.timeout(self._command_timeout):
+                        await self._async_read_char(_MACharacteristic.SOFTWARE_VERSION)
+                except (TimeoutError, MAException, BleakError, OSError):
+                    self.keepalive_failures += 1
+                    await self._drop_client()
+                    return
+
+    async def async_close(self, *, shutdown: bool = False) -> None:
+        """Close on reload, HA stop or before an isolated information session."""
+        if shutdown:
+            self._closing = True
+        async with self._connection_lock:
+            self._stop_idle()
+            if self._conn is not None:
+                await self._finish(logout=True)
 
     async def __aexit__(
         self,
@@ -506,16 +575,13 @@ class Thermostat:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """A logout failure does not invalidate an already received status."""
         try:
-            if exc_value is None and self.is_connected:
-                try:
-                    async with asyncio.timeout(5):
-                        await self.async_logout(pin=self._pin)
-                except (MAException, OSError, BleakError, StreamError, ValueError) as exc:
-                    _LOGGER.debug("BLE logout failed (%s)", type(exc).__name__)
+            if exc_type is None and self.persistent and self.ready:
+                self._idle_task = asyncio.create_task(self._idle(), name="MELRemo BLE keepalive")
+            else:
+                await self._finish(logout=exc_type is None)
         finally:
-            await self._release_session()
+            self._connection_lock.release()
 
     async def _async_read_char_str(self, uuid: str) -> str:
         return "".join(map(chr, await self._async_read_char(uuid)))
@@ -676,6 +742,9 @@ class Thermostat:
 
         if client is not self._conn:
             return
+        if self._authenticated:
+            self.link_losses += 1
+        self._authenticated = False
         _LOGGER.debug("[%s] Disconnected.", self._mac_address)
 
         if self._response_future is not None and not self._response_future.done():

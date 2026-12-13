@@ -75,5 +75,17 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Panel connection settings",
+        "description": "A persistent connection holds a BLE slot and may block the MELRemo app. Turn it off before connecting from a phone.",
+        "data": {
+          "persistent_connection": "Keep the Bluetooth connection open",
+          "poll_interval": "Polling interval (5 to 60 seconds)"
+        }
+      }
+    }
   }
 }

@@ -1,4 +1,4 @@
-"""Coordinate short BLE sessions and verify control batches against the panel."""
+"""Coordinate BLE sessions and verify control batches against the panel."""
 
 import asyncio
 import logging
@@ -20,6 +20,7 @@ from .btmatouch.exceptions import (
     MATimeoutException,
 )
 from .btmatouch.thermostat import Status, Thermostat
+from .const import CONF_PERSISTENT
 from .models import MAConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,6 +65,10 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             always_update=True,
         )
         self._thermostat = Thermostat(pin=int(pin, 16), ble_device=ble_device)
+        self.persistent = getattr(config_entry, "options", {}).get(
+            CONF_PERSISTENT, False
+        )
+        self._thermostat.persistent = self.persistent
         self._mac_address = ble_device.address.upper()
         self._base_interval = scan_interval
         self._queued: _Batch | None = None
@@ -76,6 +81,21 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         self.rssi: int | None = None
         self.source: str | None = None
         self.last_control = "none"
+
+    async def async_shutdown(self) -> None:
+        """Cancel queued commands and release the BLE slot on reload or stop."""
+        await super().async_shutdown()
+        pending = [
+            b.task
+            for b in (self._queued, self._active)
+            if b and b.task and b.task is not asyncio.current_task()
+        ]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if self.persistent:
+            await self._thermostat.async_close(shutdown=True)
 
     @property
     def firmware_version(self) -> str | None:
@@ -102,14 +122,16 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         )
         self.rssi = info.rssi if info else None
         self.source = info.source if info else None
-        device = bluetooth.async_ble_device_from_address(
-            self.hass, self._mac_address, connectable=True
-        )
-        if device is None:
-            raise MAConnectionException(
-                "No connectable Bluetooth adapter for the panel"
+        # Connected panels may stop advertising. Only look up a new route on reconnect.
+        if not self.persistent or not self._thermostat.ready:
+            device = bluetooth.async_ble_device_from_address(
+                self.hass, self._mac_address, connectable=True
             )
-        self._thermostat.update_ble_device(device)
+            if device is None:
+                raise MAConnectionException(
+                    "No connectable Bluetooth adapter for the panel"
+                )
+            self._thermostat.update_ble_device(device)
         async with self._thermostat as panel:
             if batch is not None and not verify_only:
                 batch.attempted = True
@@ -130,11 +152,14 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             return status
 
     async def _poll(self, batch: _Batch | None) -> Status:
+        reused = self.persistent and self._thermostat.ready
         try:
             return await self._session(batch)
         except (MAAuthException, MAControlRequestFailedException):
             raise
         except (MAException, TimeoutError, OSError):
+            if reused and batch is None:
+                return await self._session(None)
             if not batch or not batch.attempted:
                 raise
             # A lost reply does not tell us whether a write reached the panel.
@@ -237,6 +262,8 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         vane_mode: MAVaneMode | None = None,
     ) -> None:
         """Merge rapid changes until dispatch. Later requests get their own result."""
+        if self._shutdown_requested:
+            raise MAConnectionException("Panel is shutting down")
         values = {
             "heat_setpoint": heat_setpoint,
             "cool_setpoint": cool_setpoint,

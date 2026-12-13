@@ -3,12 +3,14 @@
 import re
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_MAC, CONF_PIN
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import format_mac
 
-from .const import DOMAIN
+from .const import CONF_INTERVAL, CONF_PERSISTENT, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .schemas import SCHEMA_BLUETOOTH, SCHEMA_USER
 
 
@@ -19,6 +21,11 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize the config flow."""
 
         self._discovery_info: BluetoothServiceInfoBleak | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return PanelOptions()
 
     def _panel_id(self, address: str) -> str:
         """Preserve existing discovery IDs, including older uppercase addresses."""
@@ -124,3 +131,26 @@ def validate_mac(mac: str) -> bool:
 def validate_pin(pin: str) -> bool:
     """The protocol expects exactly four decimal digits."""
     return len(pin) == 4 and pin.isascii() and pin.isdecimal()
+
+
+class PanelOptions(OptionsFlow):
+    """Connection policy is independent for each controller."""
+
+    async def async_step_init(self, user_input=None):
+        current = self.config_entry.options
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_PERSISTENT, default=current.get(CONF_PERSISTENT, False)
+                ): bool,
+                vol.Required(
+                    CONF_INTERVAL,
+                    default=current.get(CONF_INTERVAL, DEFAULT_SCAN_INTERVAL),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=60)),
+            }
+        )
+        if user_input is not None:
+            return self.async_create_entry(
+                title="", data={**current, **schema(user_input)}
+            )
+        return self.async_show_form(step_id="init", data_schema=schema)

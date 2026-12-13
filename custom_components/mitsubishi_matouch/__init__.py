@@ -3,10 +3,11 @@
 import logging
 
 from homeassistant.components import bluetooth
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
+from .const import CONF_INTERVAL, DEFAULT_SCAN_INTERVAL
 from .coordinator import MACoordinator
 from .models import MAConfig, MAConfigEntry, MAConfigEntryRuntimeData
 
@@ -25,18 +26,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
     pin: str = entry.data.get("pin")
 
     if pin is None or len(pin) != 4:
-        raise ConfigEntryNotReady(f"MA Touch thermostat '{mac_address}' is missing PIN configuration")
+        raise ConfigEntryNotReady(
+            f"MA Touch thermostat '{mac_address}' is missing PIN configuration"
+        )
 
     device = bluetooth.async_ble_device_from_address(
         hass, mac_address.upper(), connectable=True
     )
 
     if device is None:
-        raise ConfigEntryNotReady(f"MA Touch thermostat '{mac_address}' could not be found")
+        raise ConfigEntryNotReady(
+            f"MA Touch thermostat '{mac_address}' could not be found"
+        )
 
     config = MAConfig(
         mac_address=mac_address,
-        pin=pin
+        pin=pin,
+        scan_interval=getattr(entry, "options", {}).get(
+            CONF_INTERVAL, DEFAULT_SCAN_INTERVAL
+        ),
     )
 
     coordinator = MACoordinator(
@@ -44,12 +52,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
         config_entry=entry,
         pin=config.pin,
         scan_interval=config.scan_interval,
-        ble_device=device
+        ble_device=device,
     )
 
     entry.runtime_data = MAConfigEntryRuntimeData(
-        config=config,
-        coordinator=coordinator
+        config=config, coordinator=coordinator
     )
 
     # Fetch initial data so we have data when entities subscribe
@@ -59,6 +66,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
     #
     # If you do not want to retry setup on failure, use
     # coordinator.async_refresh() instead
+    if coordinator.persistent:
+
+        async def stop(_event):
+            await coordinator.async_shutdown()
+
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
+        )
     await coordinator.async_config_entry_first_refresh()
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
@@ -70,7 +85,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
     """Handle config entry unload."""
 
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    await entry.runtime_data.coordinator.async_shutdown()
+    return True
 
 
 async def update_listener(hass: HomeAssistant, entry: MAConfigEntry) -> None:

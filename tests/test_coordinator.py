@@ -346,3 +346,44 @@ async def test_setup_and_unload_existing_entry(monkeypatch):
     )
     assert entry.runtime_data.coordinator.data.operation_mode == HEAT
     assert await integration.async_unload_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_persistent_read_recovers_without_replaying_writes(
+    coordinator, monkeypatch
+):
+    coordinator.persistent = True
+    panel = coordinator._thermostat
+    panel.ready = True
+    panel.async_get_status.side_effect = [MAConnectionException("stale"), status()]
+    monkeypatch.setattr(
+        module.bluetooth, "async_ble_device_from_address", lambda *a, **kw: None
+    )
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    panel.async_apply_controls.assert_not_awaited()
+    panel.async_close = AsyncMock()
+    await coordinator.async_shutdown()
+    panel.async_close.assert_awaited_once_with(shutdown=True)
+
+
+@pytest.mark.asyncio
+async def test_connection_options_preserve_existing_settings():
+    from voluptuous import Invalid
+
+    from custom_components.mitsubishi_matouch.config_flow import PanelOptions
+
+    class Flow(PanelOptions):
+        config_entry = SimpleNamespace(options={"other": 1})
+
+    flow = Flow()
+    form = await flow.async_step_init()
+    schema = form["data_schema"]
+    assert schema({})["persistent_connection"] is False
+    assert schema({})["poll_interval"] == 10
+    with pytest.raises(Invalid):
+        schema({"poll_interval": 0})
+    saved = await flow.async_step_init(
+        {"poll_interval": 30, "persistent_connection": True}
+    )
+    assert saved["data"]["other"] == 1 and saved["data"]["persistent_connection"]
