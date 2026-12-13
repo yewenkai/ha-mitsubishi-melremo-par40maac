@@ -197,6 +197,10 @@ class MACoordinator(DataUpdateCoordinator):
     def _raise_if_request_failed(self) -> None:
         """Raise request failures from the latest refresh for service handling."""
 
+        # HA retains last_exception after a successful refresh.
+        if self.last_update_success:
+            return
+
         last_exception = self.last_exception
         if last_exception is None:
             return
@@ -218,7 +222,6 @@ class MACoordinator(DataUpdateCoordinator):
             self._control_refresh_task = task
 
         await asyncio.shield(task)
-        self._raise_if_request_failed()
 
     async def _async_debounced_control_refresh(self) -> None:
         """Wait briefly for related control changes before refreshing."""
@@ -226,8 +229,11 @@ class MACoordinator(DataUpdateCoordinator):
         await asyncio.sleep(CONTROL_DEBOUNCE_SECONDS)
         while True:
             generation = self._control_generation
-            await self.async_request_refresh()
+            # We already batch controls here. Wait for the locked refresh itself,
+            # since async_request_refresh can return before queued work runs.
+            await self.async_refresh()
             if generation == self._control_generation:
+                self._raise_if_request_failed()
                 return
 
     async def async_set_targets(
