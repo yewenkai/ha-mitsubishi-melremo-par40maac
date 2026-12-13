@@ -125,6 +125,8 @@ Do not commit a real `secrets.yaml` file.
 
 If the PIN was changed, always use the PIN currently shown by the panel.
 
+Using Apple Home? Select the `climate` domain when [configuring HomeKit Bridge](#homekit-bridge).
+
 ## Supported Controls
 
 The Home Assistant climate entity currently supports:
@@ -148,9 +150,19 @@ thermostat PIN is redacted.
 
 After the air conditioner is available as a Home Assistant climate entity, it can be combined with other Home Assistant integrations and automations.
 
-### Siri And Apple Home
+### HomeKit Bridge
 
-With the Home Assistant HomeKit Bridge integration, the air conditioner entity can be exposed to Apple Home. After that, Siri can be used for commands such as turning the air conditioner on or off, subject to how the entity is named and exposed in HomeKit Bridge.
+> Select the `climate` domain in Home Assistant when configuring HomeKit Bridge. The same `climate` entity controls power, fan speed, and temperature. Selecting only `switch` or `fan` will leave the air conditioner out of the list.
+
+1. Go to Settings → Devices & services → Entities. Search for the air conditioner by name and note its entity ID. It starts with `climate.`, for example `climate.mitsubishi_aircon`.
+2. Under Settings → Devices & services, add HomeKit Bridge or open the configuration for your existing bridge. Select `climate` under Domains to include and keep your other selected domains.
+3. To share only this air conditioner among your climate devices, use Include mode in the bridge options and select the entity ID you found above. In Exclude mode, leave the air conditioner unchecked.
+
+Save the configuration. For a new bridge, follow the [pairing instructions](https://www.home-assistant.io/integrations/homekit/) to add it to Apple Home. Look for the air conditioner by room and name in the Home app. It may appear as a heater/cooler or thermostat. The domain name `climate` is used in Home Assistant.
+
+### Siri and Apple Home
+
+Once you see the air conditioner in the Home app, try saying “Siri, turn on the bedroom AC” or “Siri, turn off the bedroom AC” using the name you assigned in the app.
 
 The Home Assistant climate entity supports setting the fan speed to `auto`, but the Apple Home app usually does not expose "auto fan speed" as a selectable option in its air-conditioner UI. If you want to trigger auto fan speed from Apple Home, create a Home Assistant script and expose that script through HomeKit Bridge as a scene or switch:
 

@@ -117,6 +117,8 @@ bluetooth_proxy:
 
 如果 PIN 改过，请以面板当前显示为准。
 
+要接入 Apple 家庭？在 [HomeKit Bridge 配置](#homekit-bridge)中选择 `climate` 域。
+
 ## 支持的控制功能
 
 Home Assistant 中的 climate 实体目前支持：
@@ -138,9 +140,19 @@ Home Assistant 的集成菜单还可以下载诊断信息，其中包含最近�
 
 空调接入 Home Assistant 并形成 climate 实体后，可以继续和 Home Assistant 的其他集成、自动化能力配合使用。
 
+### HomeKit Bridge
+
+> 在 Home Assistant 配置 HomeKit Bridge 时，请勾选 `climate`（温控）域。空调的开关、风速和温度都由同一个 `climate` 实体控制。只勾选 `switch`（开关）或 `fan`（风扇）会找不到这台空调。
+
+1. 打开「设置 → 设备与服务 → 实体」，搜索空调名称，记下以 `climate.` 开头的实体 ID，例如 `climate.mitsubishi_aircon`。
+2. 在「设置 → 设备与服务」中添加 HomeKit Bridge，或打开已有桥接的配置。在要包含的域中勾选 `climate`，保留其他已选域。
+3. 如果只想共享这一台空调，请在桥接配置中使用「包含」模式，选中上一步查到的实体。若使用「排除」模式，请确保这台空调未被勾选排除。
+
+保存配置后，如果是新桥接，请按[官方配对步骤](https://www.home-assistant.io/integrations/homekit/)将桥接添加到 Apple 家庭。打开“家庭”App，按房间和名称查找空调。配件可能显示为空调或恒温器，`climate` 是 Home Assistant 中的域名。
+
 ### Siri 和 Apple 家庭
 
-配合 Home Assistant 的 HomeKit Bridge 集成，可以把空调实体暴露到 Apple 家庭。之后就可以通过 Siri 执行类似“打开空调”“关闭空调”的语音控制，具体效果取决于实体名称和 HomeKit Bridge 中暴露的实体类型。
+在“家庭”App 中确认空调名称后，就可以对 Siri 说“打开主卧空调”或“关闭主卧空调”。请使用你在 App 中设置的名称。
 
 Home Assistant 里的 climate 实体支持把风速设置为 `auto`，但 Apple 家庭 App 的空调控制界面通常不会把“自动风速”作为可选项显示出来。若需要在 Apple 家庭里一键触发自动风速，建议在 Home Assistant 中创建脚本，再把脚本通过 HomeKit Bridge 暴露成 Apple 家庭中的场景或开关：
 
