@@ -1,49 +1,49 @@
 """Class representing a Mitsubishi MA Touch BLE thermostat."""
 
-import logging
 import asyncio
+import logging
 from types import TracebackType
 from typing import Self
-from construct import StreamError
 
 from bleak import BleakClient
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
-
 from bleak_retry_connector import establish_connection
+from construct import ConstructError, StreamError
 
 from ._structures import (
-    _MAMessageHeader,
-    _MAMessageFooter,
-    _MARequest,
-    _MAResponse,
     _MAAuthenticatedRequest,
-    _MAStatusRequest,
-    _MAStatusResponse,
     _MAControlRequest,
     _MAControlResponse,
+    _MAMessageFooter,
+    _MAMessageHeader,
+    _MARequest,
+    _MAResponse,
+    _MAStatusRequest,
+    _MAStatusResponse,
 )
 from .const import (
-    DEFAULT_MAX_CONNECT_RETRIES,
     DEFAULT_COMMAND_TIMEOUT,
+    DEFAULT_MAX_CONNECT_RETRIES,
     DEFAULT_RESPONSE_TIMEOUT,
+    MAFanMode,
     MAOperationMode,
+    MAVaneMode,
     _MACharacteristic,
     _MAMessageType,
-    _MAResult,
     _MAOperationModeFlags,
-    MAVaneMode,
-    MAFanMode,
+    _MAResult,
 )
 from .exceptions import (
     MAAlreadyAwaitingResponseException,
-    MARequestException,
-    MAConnectionException,
-    MAInternalException,
-    MAResponseException,
-    MAControlRequestFailedException,
     MAAuthException,
+    MAConnectionException,
+    MAControlRequestFailedException,
+    MAException,
+    MAInternalException,
+    MARequestException,
+    MAResponseException,
     MAStateException,
     MATimeoutException,
 )
@@ -161,9 +161,14 @@ class Thermostat:
 
             _LOGGER.debug("[%s] Connected!", self._mac_address)
 
-            await self._conn.start_notify(
-                _MACharacteristic.NOTIFY, self._on_message_received
-            )
+            client = self._conn
+
+            async def receive(sender: BleakGATTCharacteristic, data: bytearray) -> None:
+                # A callback from a previous session can arrive after reconnect.
+                if client is self._conn:
+                    await self._on_message_received(sender, data)
+
+            await client.start_notify(_MACharacteristic.NOTIFY, receive)
 
             if self._firmware_version is None or self._software_version is None:
                 self._firmware_version = await self._async_read_char_str(_MACharacteristic.FIRMWARE_VERSION)
@@ -185,12 +190,12 @@ class Thermostat:
             MATimeoutException: If the disconnection times out.
         """
 
-        if not self.is_connected:
-            _LOGGER.warning("[%s] No need to disconnect - not connected", self._mac_address)
+        client, self._conn = self._conn, None
+        if client is None:
             return
 
         try:
-            await self._conn.disconnect()
+            await client.disconnect()
         except EOFError:
             pass
         except BleakError as ex:
@@ -469,16 +474,31 @@ class Thermostat:
         try:
             await self.async_connect()
             await self.async_login(pin=self._pin)
-        except Exception as ex:
-            if self.is_connected:
-                try:
-                    await self.async_disconnect()
-                except Exception:
-                    pass
-            self._connection_lock.release()
-            raise ex
+        except BaseException:
+            # Cancellation during connect/login must not leave the session locked.
+            await self._release_session()
+            raise
 
         return self
+
+    async def _release_session(self) -> None:
+        """Release even a dropped client and discard partial protocol frames."""
+        try:
+            async with asyncio.timeout(5):
+                await self.async_disconnect()
+        except (MAException, OSError, BleakError) as exc:
+            _LOGGER.debug("BLE disconnect failed (%s)", type(exc).__name__)
+        finally:
+            future, self._response_future = self._response_future, None
+            if future is not None:
+                if not future.done():
+                    future.cancel()
+                elif not future.cancelled():
+                    future.exception()
+            self._expected_response_type = None
+            self._receive_buffer = b""
+            self._receive_length = 0
+            self._connection_lock.release()
 
     async def __aexit__(
         self,
@@ -486,28 +506,16 @@ class Thermostat:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Async context manager exit.
-
-        Disconnects from the thermostat. Before disconnection all pending futures will be cancelled.
-
-        Raises:
-            MAStateException: If the thermostat is not connected.
-            MAConnectionException: If the disconnection fails.
-            MATimeoutException: If the disconnection times out.
-        """
-
+        """A logout failure does not invalidate an already received status."""
         try:
-            if self.is_connected:
-                if exc_value is not None: # ignore exceptions if we already have one coming
-                    try:
-                        await self.async_disconnect()
-                    except Exception:
-                        pass
-                else:
-                    await self.async_logout(pin=self._pin)
-                    await self.async_disconnect()
+            if exc_value is None and self.is_connected:
+                try:
+                    async with asyncio.timeout(5):
+                        await self.async_logout(pin=self._pin)
+                except (MAException, OSError, BleakError, StreamError, ValueError) as exc:
+                    _LOGGER.debug("BLE logout failed (%s)", type(exc).__name__)
         finally:
-            self._connection_lock.release()
+            await self._release_session()
 
     async def _async_read_char_str(self, uuid: str) -> str:
         return "".join(map(chr, await self._async_read_char(uuid)))
@@ -572,7 +580,7 @@ class Thermostat:
             try:
                 for i in range(0, len(message), 20):
                     part = message[i:i+20]
-                    _LOGGER.debug("[%s] SND: %s", self._mac_address, part.hex())
+                    _LOGGER.debug("SND: %s (%d bytes)", type(request).__name__, len(part))
                     await self._conn.write_gatt_char(_MACharacteristic.WRITE, part, response=False)
             except BleakError as ex:
                 self._response_future = None
@@ -660,12 +668,14 @@ class Thermostat:
                 f"message_type={response_header.message_type}, "
                 f"result={response_header.result}"
             )
-        except Exception:
+        except (ConstructError, ValueError, TypeError):
             return f"payload={payload.hex()}"
 
-    def _on_disconnected(self, _: BleakClient) -> None:
+    def _on_disconnected(self, client: BleakClient) -> None:
         """Handle disconnection from the thermostat."""
 
+        if client is not self._conn:
+            return
         _LOGGER.debug("[%s] Disconnected.", self._mac_address)
 
         if self._response_future is not None and not self._response_future.done():

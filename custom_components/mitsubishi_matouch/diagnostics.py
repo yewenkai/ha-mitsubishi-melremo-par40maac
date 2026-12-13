@@ -2,13 +2,9 @@
 
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_PIN
 from homeassistant.core import HomeAssistant
 
 from .models import MAConfigEntry
-
-TO_REDACT = {CONF_PIN}
 
 
 async def async_get_config_entry_diagnostics(
@@ -21,20 +17,18 @@ async def async_get_config_entry_diagnostics(
     status = coordinator.data
 
     return {
-        "entry": {
-            "title": entry.title,
-            "data": async_redact_data(dict(entry.data), TO_REDACT),
-            "options": dict(entry.options),
-        },
         "device": {
             "firmware_version": coordinator.firmware_version,
             "software_version": coordinator.software_version,
             "last_update_success": coordinator.last_update_success,
-            "last_error": (
-                str(coordinator.last_exception)
-                if coordinator.last_exception is not None
-                else None
-            ),
+            "last_error": coordinator.last_error,
+            "last_control": coordinator.last_control,
+            "consecutive_failures": coordinator.failures,
+            "last_success": coordinator.last_success.isoformat()
+            if coordinator.last_success
+            else None,
+            "duration_ms": coordinator.duration_ms,
+            "advertisement_rssi": coordinator.rssi,
             "update_interval_seconds": (
                 coordinator.update_interval.total_seconds()
                 if coordinator.update_interval is not None

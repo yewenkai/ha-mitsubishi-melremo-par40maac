@@ -3,17 +3,18 @@
 import logging
 
 from homeassistant.components import bluetooth
-from homeassistant.core import HomeAssistant
 from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from .models import MAConfigEntry, MAConfig, MAConfigEntryRuntimeData
 from .coordinator import MACoordinator
+from .models import MAConfig, MAConfigEntry, MAConfigEntryRuntimeData
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [
     Platform.CLIMATE,
+    Platform.SENSOR,
 ]
 
 

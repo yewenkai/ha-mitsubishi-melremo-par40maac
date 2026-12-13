@@ -146,6 +146,15 @@ Home Assistant's integration menu also provides a diagnostics download with
 the latest decoded status, connection error and firmware information. The
 thermostat PIN is redacted.
 
+## Control confirmation and diagnostics (0.7.3)
+
+For a manual upgrade from 0.7.2, back up the existing folder, replace `/config/custom_components/mitsubishi_matouch` with the new `mitsubishi_matouch` folder, and restart Home Assistant. Keep the existing entry. You normally do not need to enter the PIN again or pair HomeKit again.
+
+- Controls share a 0.25-second batching window. The last value for each setting wins. The card waits for panel readback, so it can take a few seconds to update. Confirmation means the settings match. It does not indicate compressor activity.
+- A mismatch triggers another read after 0.5 seconds. If a write loses its reply, the integration tries one read-only reconnection within the remaining time. For an unconfirmed result, check the panel or wait for the next poll before retrying. Background polls never replay old controls.
+- Each poll has a 45-second timeout budget plus connection cleanup. The normal 10-second interval increases to 20, 40, 80, 160 and finally 300 seconds after repeated failures. Success resets it. Sessions still use short connections. Avoid connecting with MELRemo at the same time.
+- The device diagnostics show advertisement signal strength, last poll duration, consecutive failed polls, last successful poll and last control result. The optional advertisement source is disabled by default. It identifies the scanner that reported the advertisement and may differ from the connection path. Diagnostics reset on reload or restart.
+
 ## Practical Use Cases
 
 After the air conditioner is available as a Home Assistant climate entity, it can be combined with other Home Assistant integrations and automations.
@@ -248,7 +257,7 @@ The focus of this project is to integrate BLE-capable MA Remote panels through t
 - Do not keep MELRemo and Home Assistant connected to the panel at the same time.
 - Keep the panel on its main or status screen.
 - If the setup reports a PIN error, check the current PIN on the panel again.
-- If the integration connects but cannot control the unit, enable debug logging for `custom_components.mitsubishi_matouch` and inspect `SND` / `RCV` logs.
+- If the integration connects but cannot control the unit, enable debug logging for `custom_components.mitsubishi_matouch` and inspect request types and responses. Outgoing logs omit raw frames to protect the PIN. Redact device addresses before sharing logs.
 
 ## Credits
 

@@ -136,6 +136,15 @@ Home Assistant 中的 climate 实体目前支持：
 Home Assistant 的集成菜单还可以下载诊断信息，其中包含最近一次解析状态、
 连接错误及固件信息；面板 PIN 会被脱敏。
 
+## 控制确认与诊断（0.7.3）
+
+从 0.7.2 手动升级时，先备份原目录，再用新版 `mitsubishi_matouch` 替换 `/config/custom_components/mitsubishi_matouch`，重启 Home Assistant。保留原配置条目，通常无需重新输入 PIN 或重新配对 HomeKit。
+
+- 短时间内的控制请求会在 0.25 秒内合并，同一设置以最后一次输入为准。界面等面板回读后更新，可能比按键慢几秒。“面板已确认”表示设置值相符，不能据此判断压缩机是否运转。
+- 首次回读不符时，等待 0.5 秒再读。写入阶段丢失响应时，在剩余时间内尝试一次只读重连。若显示“结果待确认”，先查看面板或等待下一次状态刷新，避免重复操作。后台轮询不会补发旧指令。
+- 每次通信的超时预算为 45 秒，清理连接可能额外耗时。正常轮询间隔为 10 秒；连续失败后逐步延长至 20、40、80、160、300 秒，成功后恢复。仍使用短连接，使用 MELRemo 时请注意蓝牙连接冲突。
+- 在设备页的诊断区查看蓝牙广播信号强度、最近通信耗时、连续通信失败次数、最近成功通信时间和最近控制结果。蓝牙广播来源默认禁用，启用后显示最近收到广播的扫描器标识，可能与实际连接路径不同。诊断值在重启或重载后重置。
+
 ## 实际应用场景
 
 空调接入 Home Assistant 并形成 climate 实体后，可以继续和 Home Assistant 的其他集成、自动化能力配合使用。
@@ -229,7 +238,7 @@ tools/melremo_capture/decode_frames.py captures/melremo/att.tsv > captures/melre
 - MELRemo 和 Home Assistant 不要同时连接面板。
 - 面板需要停留在主显示或状态显示。
 - 如果提示 PIN 错误，重新在面板上查看当前 PIN。
-- 如果能连接但不能控制，开启 `custom_components.mitsubishi_matouch` debug 日志并抓取 `SND` / `RCV`。
+- 如果能连接但不能控制，开启 `custom_components.mitsubishi_matouch` debug 日志并查看请求类型和响应。发送日志省略原始帧，以免泄露 PIN。分享日志前请遮盖设备地址。
 
 ## 致谢
 

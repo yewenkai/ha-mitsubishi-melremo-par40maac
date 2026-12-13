@@ -46,6 +46,34 @@
           }
         }
       }
+    },
+    "sensor": {
+      "rssi": {
+        "name": "Bluetooth advertisement signal"
+      },
+      "source": {
+        "name": "Bluetooth advertisement source"
+      },
+      "duration_ms": {
+        "name": "Last poll duration"
+      },
+      "failures": {
+        "name": "Consecutive failed polls"
+      },
+      "last_success": {
+        "name": "Last successful poll"
+      },
+      "last_control": {
+        "name": "Last control result",
+        "state": {
+          "none": "No controls yet",
+          "confirmed": "Confirmed by panel",
+          "not_sent": "Not sent",
+          "rejected": "Rejected by panel",
+          "mismatch": "Panel settings differ",
+          "unknown_result": "Result unconfirmed"
+        }
+      }
     }
   }
 }

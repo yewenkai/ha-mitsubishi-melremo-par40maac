@@ -46,6 +46,34 @@
           }
         }
       }
+    },
+    "sensor": {
+      "rssi": {
+        "name": "蓝牙广播信号强度"
+      },
+      "source": {
+        "name": "蓝牙广播来源"
+      },
+      "duration_ms": {
+        "name": "最近通信耗时"
+      },
+      "failures": {
+        "name": "连续通信失败次数"
+      },
+      "last_success": {
+        "name": "最近成功通信时间"
+      },
+      "last_control": {
+        "name": "最近控制结果",
+        "state": {
+          "none": "暂无操作",
+          "confirmed": "面板已确认",
+          "not_sent": "未发送",
+          "rejected": "面板拒绝",
+          "mismatch": "面板状态与请求不符",
+          "unknown_result": "结果待确认"
+        }
+      }
     }
   }
 }

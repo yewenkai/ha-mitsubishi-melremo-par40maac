@@ -1,79 +1,348 @@
-"""Control refresh regressions without a running Home Assistant instance."""
+"""Exercise the HA coordinator against a simulated BLE panel."""
 
 import asyncio
-from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+pytest.importorskip("homeassistant")
+from custom_components.mitsubishi_matouch import coordinator as module
+from custom_components.mitsubishi_matouch.btmatouch.const import (
+    MAFanMode,
+    MAOperationMode,
+    MAVaneMode,
+)
 from custom_components.mitsubishi_matouch.btmatouch.exceptions import (
     MAConnectionException,
+    MAControlRequestFailedException,
+    MAException,
+    MATimeoutException,
 )
+from custom_components.mitsubishi_matouch.btmatouch.models import Status
+
+HEAT = MAOperationMode.HEAT
+OFF = MAOperationMode.OFF
+
+
+def status(mode=HEAT, temperature=23.5):
+    return Status(
+        31,
+        16,
+        31,
+        16,
+        31,
+        16,
+        25,
+        temperature,
+        19.5,
+        MAFanMode.AUTO,
+        MAVaneMode.AUTO,
+        False,
+        mode,
+    )
 
 
 @pytest.fixture
 def coordinator(monkeypatch):
-    """Stub only the HA imports and scheduling boundary around MACoordinator."""
-    package = "custom_components.mitsubishi_matouch"
-    with patch.dict("sys.modules", {
-        "homeassistant.components": SimpleNamespace(bluetooth=None),
-        "homeassistant.core": SimpleNamespace(HomeAssistant=object),
-        "homeassistant.helpers.update_coordinator": SimpleNamespace(
-            DataUpdateCoordinator=object, UpdateFailed=Exception
+    monkeypatch.setattr(module, "CONTROL_DEBOUNCE_SECONDS", 0)
+    monkeypatch.setattr(module, "VERIFY_DELAY", 0)
+    device = SimpleNamespace(address="AA:BB:CC:DD:EE:FF")
+    monkeypatch.setattr(
+        module.bluetooth, "async_ble_device_from_address", lambda *a, **kw: device
+    )
+    monkeypatch.setattr(
+        module.bluetooth,
+        "async_last_service_info",
+        lambda *a, **kw: SimpleNamespace(rssi=-60, source="proxy"),
+    )
+    entry = SimpleNamespace(
+        async_create_task=lambda hass, coro, name: asyncio.create_task(coro),
+        async_on_unload=lambda fn: None,
+        runtime_data=SimpleNamespace(
+            config=SimpleNamespace(mac_address=device.address)
         ),
-        f"{package}.models": SimpleNamespace(MAConfigEntry=object),
-    }):
-        module = import_module(f"{package}.coordinator")
-        monkeypatch.setattr(module, "CONTROL_DEBOUNCE_SECONDS", 0)
-        obj = object.__new__(module.MACoordinator)
-        obj.hass = None
-        obj.config_entry = SimpleNamespace(
-            async_create_task=lambda hass, coro, name: asyncio.create_task(coro)
-        )
-        obj._control_refresh_task = None
-        obj._control_generation = 1
-        obj.last_exception = Exception("Update failed")
-        obj.last_exception.__cause__ = MAConnectionException("BLE timeout")
-        obj.last_update_success = False
-        obj.async_refresh = AsyncMock()
-        obj.async_request_refresh = AsyncMock()
-        yield obj
+    )
+    obj = module.MACoordinator(
+        SimpleNamespace(is_stopping=False), entry, "0000", 10, device
+    )
+    entry.runtime_data.coordinator = obj
+    panel = obj._thermostat = MagicMock()
+    panel.__aenter__.return_value = panel
+    panel.__aexit__.return_value = False
+    panel.async_apply_controls = AsyncMock()
+    panel.async_get_status = AsyncMock(return_value=status())
+    panel.firmware_version = panel.software_version = "1"
+    obj.data = status(OFF)
+    return obj
 
 
 @pytest.mark.asyncio
 async def test_recovered_connection_ignores_previous_timeout(coordinator):
-    """HA keeps last_exception even when the next refresh succeeds."""
-    async def recover():
-        coordinator.last_update_success = True
-
-    coordinator.async_refresh.side_effect = recover
-    coordinator.async_request_refresh.side_effect = recover
-    await coordinator._async_request_control_refresh()
-    coordinator.async_refresh.assert_awaited_once()
+    panel = coordinator._thermostat
+    panel.__aenter__.side_effect = [MAConnectionException("BLE timeout"), panel]
+    await coordinator.async_refresh()
+    assert coordinator.failures == 1
+    await coordinator.async_set_operation_mode(HEAT)
+    assert coordinator.last_update_success and coordinator.last_control == "confirmed"
+    assert coordinator.failures == 0 and coordinator.last_error is None
+    assert coordinator.update_interval.total_seconds() == 10
 
 
 @pytest.mark.asyncio
 async def test_current_timeout_is_reported_to_both_callers(coordinator):
-    """Coalesced requests must share the actual refresh result."""
+    panel = coordinator._thermostat
+    panel.__aenter__.side_effect = MAConnectionException("BLE timeout")
     results = await asyncio.gather(
-        coordinator._async_request_control_refresh(),
-        coordinator._async_request_control_refresh(),
+        coordinator.async_set_operation_mode(HEAT),
+        coordinator.async_set_heat_setpoint(23.5),
         return_exceptions=True,
     )
-    assert all(error is coordinator.last_exception.__cause__ for error in results)
-    coordinator.async_refresh.assert_awaited_once()
+    assert all(isinstance(error, MAConnectionException) for error in results)
+    assert coordinator.last_control == "not_sent"
+    assert coordinator.data.operation_mode == OFF
+    panel.__aenter__.assert_awaited_once()
+    panel.__aenter__.side_effect = None
+    await coordinator.async_refresh()
+    panel.async_apply_controls.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_new_control_during_refresh_waits_for_followup(coordinator):
-    """A later target needs another refresh before returning success."""
-    async def refresh():
-        if coordinator.async_refresh.await_count == 1:
-            coordinator._control_generation += 1
-        else:
-            coordinator.last_update_success = True
+async def test_new_control_during_refresh_gets_own_result(coordinator):
+    panel = coordinator._thermostat
+    started, finish = asyncio.Event(), asyncio.Event()
 
-    coordinator.async_refresh.side_effect = refresh
-    await coordinator._async_request_control_refresh()
-    assert coordinator.async_refresh.await_count == 2
+    async def write(**kwargs):
+        if "operation_mode" in kwargs:
+            started.set()
+            await finish.wait()
+            raise MAControlRequestFailedException("rejected")
+
+    panel.async_apply_controls.side_effect = write
+    first = asyncio.create_task(coordinator.async_set_operation_mode(HEAT))
+    await asyncio.wait_for(started.wait(), 2)
+    second = asyncio.create_task(coordinator.async_set_heat_setpoint(23.5))
+    await asyncio.sleep(0)
+    finish.set()
+    with pytest.raises(MAControlRequestFailedException):
+        await first
+    await second
+    assert panel.async_apply_controls.await_count == 2
+    assert "operation_mode" not in panel.async_apply_controls.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_rapid_controls_merge_and_verify(coordinator):
+    panel = coordinator._thermostat
+    panel.async_get_status.side_effect = [status(OFF), status()]
+    await asyncio.gather(
+        coordinator.async_set_operation_mode(HEAT),
+        coordinator.async_set_heat_setpoint(22),
+        coordinator.async_set_heat_setpoint(23.5),
+    )
+    panel.async_apply_controls.assert_awaited_once_with(
+        current_operation_mode=OFF, operation_mode=HEAT, heat_setpoint=23.5
+    )
+    assert panel.async_get_status.await_count == 2
+    assert coordinator.last_control == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["write", "read"])
+async def test_unconfirmed_reconnect_only_reads(coordinator, lost):
+    panel = coordinator._thermostat
+    if lost == "write":
+        panel.async_apply_controls.side_effect = MATimeoutException()
+    else:
+        panel.async_get_status.side_effect = [MATimeoutException(), status()]
+    await coordinator.async_set_operation_mode(HEAT)
+    assert panel.__aenter__.await_count == 2
+    panel.async_apply_controls.assert_awaited_once()
+    assert coordinator.last_control == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_unknown_result_not_replayed(coordinator):
+    panel = coordinator._thermostat
+    panel.async_get_status.side_effect = MATimeoutException()
+    with pytest.raises(MAException, match="unknown"):
+        await coordinator.async_set_operation_mode(HEAT)
+    assert coordinator.last_control == "unknown_result"
+    panel.async_get_status.side_effect = None
+    await coordinator.async_refresh()
+    panel.async_apply_controls.assert_awaited_once()
+    assert coordinator.data.operation_mode == HEAT
+
+
+@pytest.mark.asyncio
+async def test_mismatch_publishes_panel_value(coordinator):
+    with pytest.raises(MAControlRequestFailedException, match="heat_setpoint"):
+        await coordinator.async_set_heat_setpoint(25)
+    assert coordinator.data.heat_setpoint == 23.5
+    assert coordinator.last_update_success and coordinator.last_control == "mismatch"
+
+
+@pytest.mark.asyncio
+async def test_poll_deadline_and_backoff(coordinator, monkeypatch):
+    monkeypatch.setattr(module, "POLL_TIMEOUT", 0.01)
+
+    async def stuck():
+        await asyncio.Event().wait()
+
+    panel = coordinator._thermostat
+    panel.__aenter__.side_effect = stuck
+    for delay in (20, 40, 80, 160, 300, 300):
+        await coordinator.async_refresh()
+        assert coordinator.update_interval.total_seconds() == delay
+    panel.__aenter__.side_effect = None
+    await coordinator.async_set_operation_mode(HEAT)
+    assert (
+        coordinator.failures == 0 and coordinator.update_interval.total_seconds() == 10
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_poll_cannot_consume_command(coordinator):
+    panel = coordinator._thermostat
+    original = coordinator.async_refresh
+
+    async def interleave():
+        await asyncio.create_task(original())
+        panel.async_apply_controls.assert_not_awaited()
+        await original()
+
+    coordinator.async_refresh = interleave
+    await coordinator.async_set_operation_mode(HEAT)
+    panel.async_apply_controls.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_climate_and_diagnostic_sensors(coordinator):
+    import json
+
+    from custom_components.mitsubishi_matouch import climate, diagnostics, sensor
+    from custom_components.mitsubishi_matouch.config_flow import (
+        MAConfigFlow,
+        validate_mac,
+        validate_pin,
+    )
+
+    entry = coordinator.config_entry
+    await coordinator.async_refresh()
+    entity = climate.MAClimate(coordinator)
+    assert entity.native_current_temperature == 19.5
+    assert entity.native_target_temperature == 23.5
+    assert entity.hvac_mode == climate.HVACMode.HEAT
+    await entity.async_set_temperature(temperature=23.4)
+    assert (
+        coordinator._thermostat.async_apply_controls.await_args.kwargs["heat_setpoint"]
+        == 23.5
+    )
+    sensors = []
+    await sensor.async_setup_entry(coordinator.hass, entry, sensors.extend)
+    assert len(sensors) == len({s.unique_id for s in sensors}) == 6
+    assert all(
+        s.device_info["connections"] == entity.device_info["connections"]
+        for s in sensors
+    )
+    values = {s.translation_key: s.native_value for s in sensors}
+    assert values["rssi"] == -60 and values["last_control"] == "confirmed"
+    assert values["source"] == "proxy" and values["failures"] == 0
+    assert not next(
+        s for s in sensors if s.translation_key == "source"
+    ).entity_registry_enabled_default
+    assert all(s.entity_category.value == "diagnostic" for s in sensors)
+    exported = json.dumps(
+        await diagnostics.async_get_config_entry_diagnostics(coordinator.hass, entry)
+    )
+    assert "AA:BB" not in exported and "proxy" not in exported and "pin" not in exported
+    assert validate_mac("aa:bb:cc:dd:ee:ff") and not validate_mac("zz:bb:cc:dd:ee:ff")
+    assert not validate_pin("１２３４") and validate_pin("0012")
+    flow = MAConfigFlow()
+    flow._async_current_ids = lambda: {"AA:BB:CC:DD:EE:FF"}
+    assert flow._panel_id("aa-bb-cc-dd-ee-ff") == "AA:BB:CC:DD:EE:FF"
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_login_does_not_retry(coordinator):
+    panel = coordinator._thermostat
+    panel.__aenter__.side_effect = module.MAAuthException("bad PIN")
+    with pytest.raises(module.MAAuthException):
+        await coordinator.async_set_operation_mode(HEAT)
+    panel.__aenter__.assert_awaited_once()
+    panel.async_apply_controls.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deadline_during_logout_preserves_verified_result(
+    coordinator, monkeypatch
+):
+    monkeypatch.setattr(module, "POLL_TIMEOUT", 0.05)
+
+    async def stuck(*args):
+        await asyncio.Event().wait()
+
+    coordinator._thermostat.__aexit__.side_effect = stuck
+    await coordinator.async_set_operation_mode(HEAT)
+    assert coordinator.last_update_success and coordinator.last_control == "confirmed"
+    coordinator._thermostat.async_apply_controls.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_backoff_diagnostics_continue_when_unavailable(coordinator):
+    from custom_components.mitsubishi_matouch.sensor import SENSORS, PanelDiagnostic
+
+    sensor = PanelDiagnostic(
+        coordinator, next(d for d in SENSORS if d.key == "failures")
+    )
+    panel = coordinator._thermostat
+    panel.__aenter__.side_effect = MAConnectionException("offline")
+    coordinator.config_entry.pref_disable_polling = True
+    updates = []
+    unsub = coordinator.async_add_listener(lambda: updates.append(sensor.native_value))
+    try:
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        assert updates == [1, 2] and sensor.available
+    finally:
+        unsub()
+
+
+@pytest.mark.asyncio
+async def test_setup_and_unload_existing_entry(monkeypatch):
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.const import Platform
+
+    import custom_components.mitsubishi_matouch as integration
+
+    device = SimpleNamespace(address="AA:BB:CC:DD:EE:FF")
+    monkeypatch.setattr(
+        module.bluetooth, "async_ble_device_from_address", lambda *a, **kw: device
+    )
+    monkeypatch.setattr(
+        module.bluetooth, "async_last_service_info", lambda *a, **kw: None
+    )
+    panel = MagicMock()
+    panel.__aenter__.return_value = panel
+    panel.async_get_status = AsyncMock(return_value=status())
+    monkeypatch.setattr(module, "Thermostat", lambda **kw: panel)
+    hass = SimpleNamespace(
+        is_stopping=False,
+        config_entries=SimpleNamespace(
+            async_forward_entry_setups=AsyncMock(),
+            async_unload_platforms=AsyncMock(return_value=True),
+        ),
+    )
+    entry = SimpleNamespace(
+        unique_id=device.address.lower(),
+        data={"pin": "0000"},
+        async_on_unload=lambda fn: None,
+        add_update_listener=lambda fn: None,
+        state=ConfigEntryState.SETUP_IN_PROGRESS,
+    )
+    assert await integration.async_setup_entry(hass, entry)
+    hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(
+        entry, [Platform.CLIMATE, Platform.SENSOR]
+    )
+    assert entry.runtime_data.coordinator.data.operation_mode == HEAT
+    assert await integration.async_unload_entry(hass, entry)
