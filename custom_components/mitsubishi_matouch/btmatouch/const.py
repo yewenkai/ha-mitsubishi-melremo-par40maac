@@ -5,12 +5,12 @@ from enum import IntEnum, StrEnum, auto
 from construct_typed import EnumBase, FlagsEnumBase
 
 __all__ = [
-    "MA_MIN_TEMP",
-    "MA_MAX_TEMP",
-    "DEFAULT_MAX_CONNECT_RETRIES",
     "DEFAULT_COMMAND_TIMEOUT",
-    "MAOperationMode",
+    "DEFAULT_MAX_CONNECT_RETRIES",
+    "MA_MAX_TEMP",
+    "MA_MIN_TEMP",
     "MAFanMode",
+    "MAOperationMode",
     "MAVaneMode",
 ]
 

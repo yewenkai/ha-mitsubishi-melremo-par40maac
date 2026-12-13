@@ -74,6 +74,40 @@
           "mismatch": "Panel settings differ",
           "unknown_result": "Result unconfirmed"
         }
+      },
+      "reported_state": {
+        "name": "Panel operating state",
+        "state": {
+          "off": "Off",
+          "normal": "Normal (unspecified)",
+          "preheating": "Preheating",
+          "defrosting": "Defrosting",
+          "waiting": "Waiting for outdoor unit",
+          "cooling": "Cooling",
+          "heating": "Heating",
+          "compressor_off": "Compressor stop requested",
+          "unmapped": "Unrecognized"
+        }
+      },
+      "panel_response": {
+        "name": "Panel response code"
+      },
+      "link_losses": {
+        "name": "Unexpected Bluetooth disconnections"
+      },
+      "info_state": {
+        "name": "Capability detection",
+        "state": {
+          "pending": "Pending",
+          "detected": "Detected",
+          "disabled": "Disabled",
+          "unavailable_info": "Using default settings"
+        }
+      }
+    },
+    "binary_sensor": {
+      "panel_problem": {
+        "name": "Persistent panel error"
       }
     }
   },

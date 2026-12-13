@@ -244,7 +244,7 @@ async def test_native_climate_and_diagnostic_sensors(coordinator):
     )
     sensors = []
     await sensor.async_setup_entry(coordinator.hass, entry, sensors.extend)
-    assert len(sensors) == len({s.unique_id for s in sensors}) == 6
+    assert len(sensors) == len({s.unique_id for s in sensors}) == 10
     assert all(
         s.device_info["connections"] == entity.device_info["connections"]
         for s in sensors
@@ -346,7 +346,7 @@ async def test_setup_and_unload_existing_entry(monkeypatch):
     )
     assert await integration.async_setup_entry(hass, entry)
     hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(
-        entry, [Platform.CLIMATE, Platform.SENSOR]
+        entry, [Platform.CLIMATE, Platform.SENSOR, Platform.BINARY_SENSOR]
     )
     assert entry.runtime_data.coordinator.data.operation_mode == HEAT
     assert await integration.async_unload_entry(hass, entry)
@@ -417,3 +417,92 @@ async def test_single_setpoint_and_capability_filter(coordinator):
     panel.async_get_status.return_value = coordinator.data
     await entity.async_set_temperature(temperature=25)
     assert panel.async_apply_controls.await_args.kwargs["cool_setpoint"] == 25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "action"),
+    [
+        (1, "preheating"),
+        (2, "defrosting"),
+        (4, "idle"),
+        (5, "cooling"),
+        (6, "heating"),
+        (7, "idle"),
+        (11, None),
+    ],
+)
+async def test_reported_status_beats_temperature_estimates(coordinator, state, action):
+    from custom_components.mitsubishi_matouch.climate import MAClimate
+
+    data = status()
+    data.unit_state = state
+    data.room_temperature = None
+    coordinator.data = data
+    entity = MAClimate(coordinator)
+    assert entity.hvac_action == action
+    assert entity.extra_state_attributes["unit_state_raw"] == state
+    assert entity.extra_state_attributes["action_source"] == (
+        "panel" if action else "unknown"
+    )
+
+
+@pytest.mark.asyncio
+async def test_device_fault_needs_repeated_replies_and_clears(coordinator, monkeypatch):
+    from custom_components.mitsubishi_matouch.binary_sensor import PanelProblem
+    from custom_components.mitsubishi_matouch.climate import MAClimate
+
+    panel = coordinator._thermostat
+    coordinator.data = None
+    now = 0
+    monkeypatch.setattr(module, "monotonic", lambda: now)
+    panel.async_get_status.side_effect = module.MAPanelError(9, 0x78)
+    await coordinator.async_refresh()
+    sensor = PanelProblem(coordinator)
+    assert (
+        sensor.available
+        and sensor.is_on is False
+        and coordinator.panel_response == "0x09/0x78"
+    )
+    assert not MAClimate(coordinator).available
+    now = 181
+    await coordinator.async_refresh()
+    assert sensor.is_on
+    panel.async_get_status.side_effect = MAConnectionException("offline")
+    await coordinator.async_refresh()
+    assert not sensor.available and coordinator.panel_response is None
+    panel.async_get_status.side_effect = module.MAPanelError(9, 0x78)
+    now = 400
+    await coordinator.async_refresh()
+    assert not sensor.is_on
+    now = 600
+    panel.async_get_status.side_effect = module.MAPanelError(9, 0x12)
+    await coordinator.async_refresh()
+    assert not sensor.is_on
+    panel.async_get_status.side_effect = None
+    await coordinator.async_refresh()
+    assert (
+        sensor.available and not sensor.is_on and coordinator.panel_response == "0x00"
+    )
+    assert coordinator.reported_state == "normal"
+
+
+@pytest.mark.asyncio
+async def test_renamed_bluetooth_panel_guard():
+    from custom_components.mitsubishi_matouch.config_flow import MAConfigFlow
+
+    flow = MAConfigFlow()
+    flow.context = {}  # Home Assistant sets a mutable context when starting a flow.
+    info = SimpleNamespace(
+        address="AA:BB:CC:DD:EE:FF", name="M/RC_OTHER", service_uuids=[]
+    )
+    result = await flow.async_step_bluetooth(info)
+    assert result["reason"] == "not_supported"
+    flow.async_set_unique_id = AsyncMock()
+    flow._async_current_ids = lambda: set()
+    flow._abort_if_unique_id_configured = lambda: None
+    flow.async_step_bluetooth_confirm = AsyncMock(return_value="confirm")
+    info.address = "28:E9:8E:DD:EE:FF"
+    assert await flow.async_step_bluetooth(info) == "confirm"
+    assert flow.context["title_placeholders"] == {"name": info.name}
+    flow.async_set_unique_id.assert_awaited_once_with("28:e9:8e:dd:ee:ff")

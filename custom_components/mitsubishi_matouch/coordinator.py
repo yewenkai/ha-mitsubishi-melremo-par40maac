@@ -17,6 +17,7 @@ from .btmatouch.exceptions import (
     MAConnectionException,
     MAControlRequestFailedException,
     MAException,
+    MAPanelError,
     MATimeoutException,
 )
 from .btmatouch.thermostat import Status, Thermostat
@@ -86,6 +87,38 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         self.rssi: int | None = None
         self.source: str | None = None
         self.last_control = "none"
+        self.panel_error: str | None = None
+        self._panel_error_since: float | None = None
+        self.panel_problem = False
+
+    def _record_panel_response(self, error: MAPanelError | None) -> None:
+        """Only repeated matching device replies count towards the 3-minute alert."""
+        now = monotonic()
+        code = error.code if error else None
+        if not code or code != self.panel_error:
+            self._panel_error_since = now if code else None
+        self.panel_error = code
+        self.panel_problem = (
+            self._panel_error_since is not None and now - self._panel_error_since >= 180
+        )
+
+    @property
+    def panel_response(self) -> str | None:
+        return "0x00" if self.last_update_success else self.panel_error
+
+    @property
+    def reported_state(self) -> str | None:
+        if self.data is None or not self.last_update_success:
+            return None
+        return self.data.reported_state
+
+    @property
+    def link_losses(self) -> int:
+        return self._thermostat.link_losses
+
+    @property
+    def info_state(self) -> str:
+        return self._thermostat.info_state
 
     async def async_shutdown(self) -> None:
         """Cancel queued commands and release the BLE slot on reload or stop."""
@@ -124,7 +157,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         for batch in (self._queued, self._active):
             if batch and "operation_mode" in batch.targets:
                 return batch.targets["operation_mode"]
-        return self.data.operation_mode
+        return self.data.operation_mode if self.data else MAOperationMode.OFF
 
     async def _session(
         self, batch: _Batch | None, *, verify_only: bool = False
@@ -168,7 +201,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         reused = self.persistent and self._thermostat.ready
         try:
             return await self._session(batch)
-        except (MAAuthException, MAControlRequestFailedException):
+        except (MAAuthException, MAControlRequestFailedException, MAPanelError):
             raise
         except (MAException, TimeoutError, OSError):
             if reused and batch is None:
@@ -196,6 +229,9 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             self.duration_ms = round((monotonic() - started) * 1000)
             self.failures += 1
             delay = min(MAX_INTERVAL, self._base_interval * 2 ** min(self.failures, 8))
+            self._record_panel_response(exc if isinstance(exc, MAPanelError) else None)
+            if self.panel_error:
+                delay = min(delay, 60)
             self.update_interval = timedelta(seconds=delay)
             self.last_error = type(exc).__name__
             if batch:
@@ -207,7 +243,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
                     else "not_sent"
                 )
             # HA normally suppresses listener updates on consecutive failures.
-            if not self.last_update_success and self.data is not None:
+            if not self.last_update_success:
                 self.async_update_listeners()
             if isinstance(exc, TimeoutError):
                 raise UpdateFailed("Panel communication timed out") from exc
@@ -219,6 +255,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
 
         self.failures = 0
         self.update_interval = timedelta(seconds=self._base_interval)
+        self._record_panel_response(None)
         self.last_success = datetime.now(UTC)
         self.last_error = None
         if batch:
@@ -253,7 +290,9 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             return
         failure = self.last_exception if not self.last_update_success else None
         cause = getattr(failure, "__cause__", None) or failure
-        if isinstance(cause, (MAAuthException, MAControlRequestFailedException)):
+        if isinstance(
+            cause, (MAAuthException, MAControlRequestFailedException, MAPanelError)
+        ):
             raise cause
         if batch.attempted:
             raise MAException(

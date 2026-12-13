@@ -17,6 +17,18 @@ from .const import (
     _MAOperationModeFlags,
 )
 
+# Low nibble of status payload byte 42 (zero-based). Keep reserved values
+# visible in diagnostics without inventing compressor activity.
+UNIT_STATES = {
+    0: "normal",
+    1: "preheating",
+    2: "defrosting",
+    4: "waiting",
+    5: "cooling",
+    6: "heating",
+    7: "compressor_off",
+}
+
 __all__ = [
     "Status",
 ]
@@ -58,6 +70,15 @@ class Status(_BaseModel[_MAStatusResponse]):
     hold: bool
     operation_mode: MAOperationMode
     single_auto: bool = False
+    unit_state: int = 0
+    horizontal_position: int = 0
+
+    @property
+    def reported_state(self) -> str:
+        """Normal (0) does not independently establish compressor activity."""
+        if self.operation_mode is MAOperationMode.OFF:
+            return "off"
+        return UNIT_STATES.get(self.unit_state, "unmapped")
 
     @classmethod
     def _from_struct(cls, struct: _MAStatusResponse) -> Self:
@@ -74,6 +95,8 @@ class Status(_BaseModel[_MAStatusResponse]):
             fan_mode=struct.fan_mode,
             vane_mode=struct.vane_mode,
             hold=struct.hold,
+            unit_state=struct.unknown_8 & 0x0F,
+            horizontal_position=(struct.unknown_8 >> 4) & 0x07,
             single_auto=bool(
                 struct.operation_mode_flags & _MAOperationModeFlags.AUTO_SINGLE
             ),

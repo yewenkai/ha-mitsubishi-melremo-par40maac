@@ -8,7 +8,7 @@ from homeassistant.components.climate.const import (
     FAN_MEDIUM,
 )
 
-from .btmatouch.const import MAOperationMode, MAFanMode, MAVaneMode
+from .btmatouch.const import MAFanMode, MAOperationMode, MAVaneMode
 
 DOMAIN = "mitsubishi_matouch"
 

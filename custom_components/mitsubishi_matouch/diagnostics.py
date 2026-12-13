@@ -19,6 +19,8 @@ async def async_get_config_entry_diagnostics(
 
     return {
         "device": {
+            "panel_error": coordinator.panel_error,
+            "panel_problem": coordinator.panel_problem,
             "capabilities": asdict(coordinator.capabilities)
             if coordinator.capabilities
             else None,
@@ -47,6 +49,10 @@ async def async_get_config_entry_diagnostics(
         },
         "status": (
             {
+                "unit_state_raw": status.unit_state,
+                "reported_state": status.reported_state,
+                "horizontal_vane_raw": status.horizontal_position,
+                "single_auto": coordinator.single_auto,
                 "operation_mode": status.operation_mode.name,
                 "room_temperature": status.room_temperature,
                 "heat_setpoint": status.heat_setpoint,

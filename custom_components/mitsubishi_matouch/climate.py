@@ -118,7 +118,10 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
             hw_version=coordinator.firmware_version,
         )
 
-        caps = coordinator.capabilities
+        self._sync_status()
+
+    def _sync_capabilities(self):
+        caps = self.coordinator.capabilities
         if caps:
             self._attr_hvac_modes = [
                 mode
@@ -136,7 +139,6 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
                     "swing",
                 ]
             self._attr_target_temperature_step = caps.step_c
-        self._sync_status()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -148,7 +150,10 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     def _sync_status(self) -> None:
         status = self.coordinator.data
 
+        self._sync_capabilities()
         self._attr_supported_features = self._BASE_FEATURES
+        if status is None:
+            return
         if self.coordinator.single_auto:
             self._attr_supported_features &= (
                 ~ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
@@ -209,10 +214,29 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         self._attr_hvac_mode = MA_TO_HA_HVAC[status.operation_mode]
         self._attr_hvac_action = self._get_current_hvac_action()
         self._attr_native_current_temperature = status.room_temperature
-        self._attr_fan_mode = MA_TO_HA_FAN[status.fan_mode]
-        self._attr_swing_mode = MA_TO_HA_VANE[status.vane_mode]
+        self._attr_fan_mode = MA_TO_HA_FAN.get(status.fan_mode)
+        self._attr_swing_mode = MA_TO_HA_VANE.get(status.vane_mode)
 
-    def _get_current_hvac_action(self) -> HVACAction:
+    @property
+    def extra_state_attributes(self):
+        status = self.coordinator.data
+        if not status or not self.coordinator.last_update_success:
+            return {}
+        if self._attr_hvac_action is None:
+            source = "unknown"
+        elif status.reported_state != "normal":
+            source = "panel"
+        elif status.operation_mode is MAOperationMode.FAN:
+            source = "mode"
+        else:
+            source = "estimate"
+        return {
+            "panel_state": status.reported_state,
+            "unit_state_raw": status.unit_state,
+            "action_source": source,
+        }
+
+    def _get_current_hvac_action(self) -> HVACAction | None:
         """Return the current hvac action."""
 
         status = self.coordinator.data
@@ -220,11 +244,37 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         if status is None or status.operation_mode is MAOperationMode.OFF:
             return HVACAction.OFF
 
+        # Explicit device states take precedence over the room-temperature estimate.
+        explicit = {
+            "preheating": HVACAction.PREHEATING,
+            "defrosting": HVACAction.DEFROSTING,
+            "waiting": HVACAction.IDLE,
+            "cooling": HVACAction.COOLING,
+            "heating": HVACAction.HEATING,
+            "compressor_off": HVACAction.IDLE,
+        }
+        if status.reported_state in explicit:
+            return explicit[status.reported_state]
+        if status.reported_state == "unmapped":
+            return None
+        if status.operation_mode is MAOperationMode.FAN:
+            return HVACAction.FAN
         if status.room_temperature is None:
-            return HVACAction.IDLE
+            return None
 
         match status.operation_mode:
             case MAOperationMode.AUTO:
+                if self.coordinator.single_auto:
+                    target = status.cool_setpoint
+                    if target is None:
+                        return None
+                    if status.room_temperature == target:
+                        return HVACAction.IDLE
+                    return (
+                        HVACAction.HEATING
+                        if status.room_temperature < target
+                        else HVACAction.COOLING
+                    )
                 if (
                     status.heat_setpoint is not None
                     and status.room_temperature <= status.heat_setpoint

@@ -1,15 +1,17 @@
 """Exceptions for the btmatouch library."""
 
 __all__ = [
-    "MAException",
-    "MAConnectionException",
-    "MARequestException",
     "MAAlreadyAwaitingResponseException",
-    "MATimeoutException",
-    "MAStateException",
-    "MAInternalException",
-    "MAResponseException",
     "MAAuthException",
+    "MAConnectionException",
+    "MAControlRequestFailedException",
+    "MAException",
+    "MAInternalException",
+    "MAPanelError",
+    "MARequestException",
+    "MAResponseException",
+    "MAStateException",
+    "MATimeoutException",
 ]
 
 
@@ -47,6 +49,18 @@ class MAResponseException(MAException):
 
 class MAControlRequestFailedException(MAException):
     """Exception for control request failures."""
+
+
+class MAPanelError(MAResponseException):
+    """A panel error response, distinct from a transport failure or bad PIN."""
+
+    def __init__(self, result: int, detail: int | None = None):
+        self.result = result
+        self.detail = detail
+        self.code = f"0x{result:02X}"
+        if detail is not None:
+            self.code += f"/0x{detail:02X}"
+        super().__init__(f"Panel response {self.code}. Check the controller display.")
 
 
 class MAAuthException(MAException):

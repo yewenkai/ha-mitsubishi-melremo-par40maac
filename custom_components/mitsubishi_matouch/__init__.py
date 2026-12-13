@@ -16,6 +16,7 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
     Platform.CLIMATE,
     Platform.SENSOR,
+    Platform.BINARY_SENSOR,
 ]
 
 
@@ -59,13 +60,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
         config=config, coordinator=coordinator
     )
 
-    # Fetch initial data so we have data when entities subscribe
-    #
-    # If the refresh fails, async_config_entry_first_refresh will
-    # raise ConfigEntryNotReady and setup will try again later
-    #
-    # If you do not want to retry setup on failure, use
-    # coordinator.async_refresh() instead
     if coordinator.persistent:
 
         async def stop(_event):
@@ -74,7 +68,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
         entry.async_on_unload(
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
         )
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        # A controller stuck on an error screen still answers. Let diagnostics
+        # start and polling recover it, while keeping the climate unavailable.
+        if not coordinator.panel_error:
+            raise
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
 

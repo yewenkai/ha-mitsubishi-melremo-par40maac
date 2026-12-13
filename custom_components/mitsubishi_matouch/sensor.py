@@ -19,10 +19,23 @@ from homeassistant.helpers.device_registry import (
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .btmatouch.models import UNIT_STATES
 from .coordinator import MACoordinator
 from .models import MAConfigEntry
 
 SENSORS = (
+    SensorEntityDescription(
+        key="reported_state",
+        device_class=SensorDeviceClass.ENUM,
+        options=["off", *UNIT_STATES.values(), "unmapped"],
+    ),
+    SensorEntityDescription(key="panel_response", icon="mdi:message-alert-outline"),
+    SensorEntityDescription(key="link_losses", icon="mdi:bluetooth-off"),
+    SensorEntityDescription(
+        key="info_state",
+        device_class=SensorDeviceClass.ENUM,
+        options=["pending", "detected", "disabled", "unavailable_info"],
+    ),
     SensorEntityDescription(
         key="rssi",
         device_class=SensorDeviceClass.SIGNAL_STRENGTH,
@@ -78,6 +91,8 @@ class PanelDiagnostic(CoordinatorEntity[MACoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if self.entity_description.key == "reported_state":
+            return self.coordinator.last_update_success
         return True
 
     @property

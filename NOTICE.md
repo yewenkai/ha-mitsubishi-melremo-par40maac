@@ -24,3 +24,10 @@ automation on authorized equipment. Use and distribution are governed by the
 MIT License. It is not affiliated with Mitsubishi Electric and must not be used
 to access, interfere with, bypass security controls on, or impair any system
 without explicit authorization.
+
+Versions 0.8.0 through 0.9.0 adapt session management, capability and status field
+layouts, the legacy ESPHome notification fallback, and fault record decoding from
+cyaneous/hass-mitsubishi_matouch at 1b4f851c5240f12f00530ba994d747f77c0b6fd8
+(MIT, Copyright (c) 2024 Cyaneous, Inc.). The fault record examples originate
+from its tests/test_faults.py. See LICENSE and docs/protocol-notes.md for the
+license and the scope of PAR-40MAAC verification.

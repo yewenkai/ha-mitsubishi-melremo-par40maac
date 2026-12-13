@@ -109,7 +109,7 @@ async def test_optional_probe_fails_closed_once(panel):
     panel.async_disconnect.assert_awaited_once()
     panel.async_connect.assert_awaited_once()
     assert calls == [1, 3, 0x301, 1, 3, 0x401]
-    assert panel.info_state == "unavailable" and panel.capabilities is None
+    assert panel.info_state == "unavailable_info" and panel.capabilities is None
 
 
 @pytest.mark.asyncio

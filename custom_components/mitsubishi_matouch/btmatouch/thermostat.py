@@ -43,6 +43,7 @@ from .exceptions import (
     MAConnectionException,
     MAControlRequestFailedException,
     MAException,
+    MAPanelError,
     MARequestException,
     MAResponseException,
     MAStateException,
@@ -173,7 +174,7 @@ class Thermostat:
                 self._ble_device,
                 self._mac_address,
                 disconnected_callback=self._on_disconnected,
-                max_attempts=self._max_connect_retries
+                max_attempts=self._max_connect_retries,
             )
 
             _LOGGER.debug("[%s] Connected!", self._mac_address)
@@ -188,11 +189,22 @@ class Thermostat:
             await self._subscribe(client, receive)
 
             if self._firmware_version is None or self._software_version is None:
-                self._firmware_version = await self._async_read_char_str(_MACharacteristic.FIRMWARE_VERSION)
-                self._software_version = await self._async_read_char_str(_MACharacteristic.SOFTWARE_VERSION)
-                _LOGGER.debug("[%s] Firmware version: %s, software version: %s", self._mac_address, self._firmware_version, self._software_version)
+                self._firmware_version = await self._async_read_char_str(
+                    _MACharacteristic.FIRMWARE_VERSION
+                )
+                self._software_version = await self._async_read_char_str(
+                    _MACharacteristic.SOFTWARE_VERSION
+                )
+                _LOGGER.debug(
+                    "[%s] Firmware version: %s, software version: %s",
+                    self._mac_address,
+                    self._firmware_version,
+                    self._software_version,
+                )
         except BleakError as ex:
-            raise MAConnectionException(f"Could not connect to the device: {ex}") from ex
+            raise MAConnectionException(
+                f"Could not connect to the device: {ex}"
+            ) from ex
         except TimeoutError as ex:
             raise MATimeoutException("Timeout during connection attempt") from ex
 
@@ -202,16 +214,23 @@ class Thermostat:
             await client.start_notify(_MACharacteristic.NOTIFY, receive)
             return
         except BleakError as exc:
-            if "does not have a characteristic client config descriptor" not in str(exc):
+            if "does not have a characteristic client config descriptor" not in str(
+                exc
+            ):
                 raise
             backend = getattr(client, "_backend", None)
             api = getattr(backend, "_client", None)
             address = getattr(backend, "_address_as_int", None)
             cleanup = getattr(backend, "_notify_cancels", None)
-            if (not hasattr(api, "bluetooth_gatt_start_notify") or address is None
-                    or not isinstance(cleanup, dict)):
+            if (
+                not hasattr(api, "bluetooth_gatt_start_notify")
+                or address is None
+                or not isinstance(cleanup, dict)
+            ):
                 raise
-            characteristic = client.services.get_characteristic(_MACharacteristic.NOTIFY)
+            characteristic = client.services.get_characteristic(
+                _MACharacteristic.NOTIFY
+            )
             if not characteristic or characteristic.handle in cleanup:
                 raise
 
@@ -264,24 +283,34 @@ class Thermostat:
             MAAuthException: If the PIN is incorrect.
         """
 
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.LOGIN_REQUEST, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.LOGIN_REQUEST, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
         # not sure what this does yet, but seems to be required
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_1, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.UNKNOWN_1, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
         # not sure what this does yet, but seems to be required
         # PAR-40MAAC capture: session 0 ends before the optional session 3;
         # session 4 (operation) starts only after session 3 has ended.
         if self.detect_capabilities and self.info_state == "pending":
-            self.info_state = "unavailable"
+            self.info_state = "unavailable_info"
             try:
                 async with asyncio.timeout(10):
                     self.capabilities = await self._read_capabilities(pin)
             except MAAuthException:
                 raise
-            except (MAException, ConstructError, TimeoutError, OSError, ValueError) as exc:
+            except (
+                MAException,
+                ConstructError,
+                TimeoutError,
+                OSError,
+                ValueError,
+            ) as exc:
                 # Never continue in an ambiguous session. Reconnect without
                 # probing, before any controls can have been written.
                 _LOGGER.debug("Skipping device info (%s)", type(exc).__name__)
@@ -292,19 +321,25 @@ class Thermostat:
             self.info_state = "detected"
             self.single_auto = self.capabilities.auto_kind == 1
 
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_2, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.UNKNOWN_2, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
     async def _read_capabilities(self, pin: int) -> Capabilities:
-        await self._async_write_request(_MAAuthenticatedRequest(
-            message_type=_MAMessageType.BEGIN_INFO, request_flag=1, pin=pin
-        ))
-        raw = await self._async_write_request(_MAStatusRequest(
-            message_type=_MAMessageType.DEVICE_INFO, request_flag=0
-        ))
-        await self._async_write_request(_MAAuthenticatedRequest(
-            message_type=_MAMessageType.END_INFO, request_flag=1, pin=pin
-        ))
+        await self._async_write_request(
+            _MAAuthenticatedRequest(
+                message_type=_MAMessageType.BEGIN_INFO, request_flag=1, pin=pin
+            )
+        )
+        raw = await self._async_write_request(
+            _MAStatusRequest(message_type=_MAMessageType.DEVICE_INFO, request_flag=0)
+        )
+        await self._async_write_request(
+            _MAAuthenticatedRequest(
+                message_type=_MAMessageType.END_INFO, request_flag=1, pin=pin
+            )
+        )
         return parse_device_info(raw)
 
     async def async_logout(self, pin: int) -> None:
@@ -319,15 +354,21 @@ class Thermostat:
         """
 
         # not sure what this does yet, but seems to be required
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_3, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.UNKNOWN_3, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
         # not sure what this does yet, but seems to be required
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_4, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.UNKNOWN_4, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
         # not sure what this does yet, but seems to be required
-        request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_5, request_flag=0x01, pin=pin)
+        request = _MAAuthenticatedRequest(
+            message_type=_MAMessageType.UNKNOWN_5, request_flag=0x01, pin=pin
+        )
         await self._async_write_request(request)
 
     async def async_get_status(self) -> Status:
@@ -344,15 +385,19 @@ class Thermostat:
             MAResponseException: If the status update response was invalid.
         """
 
-        request = _MAStatusRequest(message_type=_MAMessageType.STATUS_REQUEST, request_flag=0x00)
+        request = _MAStatusRequest(
+            message_type=_MAMessageType.STATUS_REQUEST, request_flag=0x00
+        )
         response_bytes = await self._async_write_request(request)
         response = _MAStatusResponse.from_bytes(response_bytes)
         status = Status._from_struct(response)
         if status.single_auto:
             self.single_auto = True
-        _LOGGER.debug("[%s] Status payload: %s", self._mac_address, response_bytes.hex())
+        _LOGGER.debug(
+            "[%s] Status payload: %s", self._mac_address, response_bytes.hex()
+        )
         _LOGGER.debug("[%s] Status IN: %s", self._mac_address, vars(response))
-        #_LOGGER.debug("[%s] Status OUT: %s", self._mac_address, vars(status))
+        # _LOGGER.debug("[%s] Status OUT: %s", self._mac_address, vars(status))
         return status
 
     async def async_set_cool_setpoint(self, temperature: float) -> None:
@@ -371,10 +416,7 @@ class Thermostat:
             MAResponseException: If the temperature is invalid.
         """
 
-        await self._async_write_control_request(
-            flags_b=0x01,
-            cool_setpoint=temperature
-        )
+        await self._async_write_control_request(flags_b=0x01, cool_setpoint=temperature)
 
     async def async_set_heat_setpoint(self, temperature: float) -> None:
         """Set the heating setpoint temperature.
@@ -392,11 +434,7 @@ class Thermostat:
             MAResponseException: If the temperature is invalid.
         """
 
-        await self._async_write_control_request(
-            flags_b=0x02,
-            heat_setpoint=temperature
-        )
-
+        await self._async_write_control_request(flags_b=0x02, heat_setpoint=temperature)
 
     def _control_flags_for_operation_mode(
         self,
@@ -407,8 +445,12 @@ class Thermostat:
         match operation_mode:
             case MAOperationMode.AUTO:
                 if self.single_auto:
-                    return (_MAOperationModeFlags.POWER | _MAOperationModeFlags.AUTO_SINGLE
-                            | _MAOperationModeFlags.COOL | _MAOperationModeFlags.HEAT)
+                    return (
+                        _MAOperationModeFlags.POWER
+                        | _MAOperationModeFlags.AUTO_SINGLE
+                        | _MAOperationModeFlags.COOL
+                        | _MAOperationModeFlags.HEAT
+                    )
                 return (
                     _MAOperationModeFlags.POWER
                     | _MAOperationModeFlags.AUTO
@@ -454,13 +496,16 @@ class Thermostat:
             case _:
                 await self._async_write_control_request(
                     flags_a=0x01,
-                    operation_mode_flags=_MAOperationModeFlags.POWER|_MAOperationModeFlags.HEAT,
+                    operation_mode_flags=_MAOperationModeFlags.POWER
+                    | _MAOperationModeFlags.HEAT,
                 )
 
         if operation_mode is not MAOperationMode.OFF:
             await self._async_write_control_request(
                 flags_a=0x02,
-                operation_mode_flags=self._control_flags_for_operation_mode(operation_mode),
+                operation_mode_flags=self._control_flags_for_operation_mode(
+                    operation_mode
+                ),
             )
 
     async def async_set_fan_mode(self, fan_mode: MAFanMode) -> None:
@@ -481,8 +526,10 @@ class Thermostat:
 
         await self._async_write_control_request(
             flags_c=0x01,
-            operation_mode_flags=self._control_flags_for_operation_mode(status.operation_mode),
-            fan_mode=fan_mode
+            operation_mode_flags=self._control_flags_for_operation_mode(
+                status.operation_mode
+            ),
+            fan_mode=fan_mode,
         )
 
     async def async_set_vane_mode(self, vane_mode: MAVaneMode) -> None:
@@ -499,10 +546,7 @@ class Thermostat:
             MAResponseException: If the vane_mode is invalid.
         """
 
-        await self._async_write_control_request(
-            flags_c=0x02,
-            vane_mode=vane_mode
-        )
+        await self._async_write_control_request(flags_c=0x02, vane_mode=vane_mode)
 
     async def async_apply_controls(
         self,
@@ -603,7 +647,13 @@ class Thermostat:
                 try:
                     async with asyncio.timeout(5):
                         await self.async_logout(pin=self._pin)
-                except (MAException, OSError, BleakError, ConstructError, ValueError) as exc:
+                except (
+                    MAException,
+                    OSError,
+                    BleakError,
+                    ConstructError,
+                    ValueError,
+                ) as exc:
                     _LOGGER.debug("BLE logout failed (%s)", type(exc).__name__)
         finally:
             await self._drop_client()
@@ -650,7 +700,9 @@ class Thermostat:
     ) -> None:
         try:
             if exc_type is None and self.persistent and self.ready:
-                self._idle_task = asyncio.create_task(self._idle(), name="MELRemo BLE keepalive")
+                self._idle_task = asyncio.create_task(
+                    self._idle(), name="MELRemo BLE keepalive"
+                )
             else:
                 await self._finish(logout=exc_type is None)
         finally:
@@ -694,7 +746,11 @@ class Thermostat:
             MATimeoutException: If the command times out.
         """
 
-        _LOGGER.debug("[%s] _async_write_request() called with request: %s", self._mac_address, type(request).__name__)
+        _LOGGER.debug(
+            "[%s] _async_write_request() called with request: %s",
+            self._mac_address,
+            type(request).__name__,
+        )
 
         if not self.is_connected:
             raise MAStateException("Cannot write request - not connected")
@@ -706,21 +762,27 @@ class Thermostat:
 
         # TODO: clean this up
         payload = request.to_bytes()
-        message = _MAMessageHeader(length=(1 + len(payload) + 2), message_id=self._message_id).to_bytes()
+        message = _MAMessageHeader(
+            length=(1 + len(payload) + 2), message_id=self._message_id
+        ).to_bytes()
         message += payload
         message += _MAMessageFooter(crc=self._crc_sum(message)).to_bytes()
 
         self._message_id = self._message_id + 1 if self._message_id < 0x07 else 0
 
         self._response_future = asyncio.Future()
-        self._expected_response_type = request.message_type & 0xff
+        self._expected_response_type = request.message_type & 0xFF
 
         async with self._gatt_lock:
             try:
                 for i in range(0, len(message), 20):
-                    part = message[i:i+20]
-                    _LOGGER.debug("SND: %s (%d bytes)", type(request).__name__, len(part))
-                    await self._conn.write_gatt_char(_MACharacteristic.WRITE, part, response=False)
+                    part = message[i : i + 20]
+                    _LOGGER.debug(
+                        "SND: %s (%d bytes)", type(request).__name__, len(part)
+                    )
+                    await self._conn.write_gatt_char(
+                        _MACharacteristic.WRITE, part, response=False
+                    )
             except BleakError as ex:
                 self._response_future = None
                 self._expected_response_type = None
@@ -731,15 +793,23 @@ class Thermostat:
                 raise MATimeoutException("Timeout during request write") from ex
 
         try:
-            response_bytes = await asyncio.wait_for(self._response_future, self._response_timeout)
+            response_bytes = await asyncio.wait_for(
+                self._response_future, self._response_timeout
+            )
             response_header = _MAResponse.from_bytes(response_bytes)
-            if response_header.message_type != request.message_type & 0xff:
-                raise MAResponseException(f"Incorrect response message type received: {response_header.message_type}")
+            if response_header.message_type != request.message_type & 0xFF:
+                raise MAResponseException(
+                    f"Incorrect response message type received: {response_header.message_type}"
+                )
             match response_header.result:
                 case _MAResult.SUCCESS:
                     return response_bytes
                 case _MAResult.IN_MENUS:
-                    raise MAResponseException(f"Failure result received: {response_header.result} - thermostat in menus?")
+                    # A menu or a startup fault can produce exactly the same
+                    # result. Retain the detail byte, never manufacture an E-code.
+                    raise MAPanelError(
+                        0x09, response_bytes[-1] if len(response_bytes) >= 3 else None
+                    )
                 case _MAResult.RESTART_JOB:
                     raise MAResponseException("Thermostat requested a session restart")
                 case _MAResult.RETRY:
@@ -747,7 +817,10 @@ class Thermostat:
                 case _MAResult.BAD_PIN:
                     raise MAAuthException("Failure result received: Incorrect PIN?")
                 case _:
-                    raise MAResponseException(f"Failure result received: {response_header.result}")
+                    raise MAPanelError(
+                        response_bytes[1],
+                        response_bytes[-1] if len(response_bytes) >= 3 else None,
+                    )
         except TimeoutError as ex:
             raise MATimeoutException("Timeout while awaiting response") from ex
         except StreamError as ex:
@@ -765,7 +838,7 @@ class Thermostat:
         cool_setpoint: float = 0,
         heat_setpoint: float = 0,
         fan_mode: MAFanMode = MAFanMode.NONE,
-        vane_mode: MAVaneMode = MAVaneMode.NONE
+        vane_mode: MAVaneMode = MAVaneMode.NONE,
     ) -> None:
         request = _MAControlRequest(
             message_type=_MAMessageType.CONTROL_REQUEST,
@@ -779,20 +852,22 @@ class Thermostat:
             unknown_setpoint_1=0,
             unknown_setpoint_2=0,
             unknown_setpoint_3=0,
-            vane_fan_mode=(vane_mode.value << 4) + (fan_mode.value >> 4)
+            vane_fan_mode=(vane_mode.value << 4) + (fan_mode.value >> 4),
         )
 
         response_bytes = await self._async_write_request(request)
         response = _MAControlResponse.from_bytes(response_bytes)
-        
-        if (response.unknown_1 != 0x01 or response.unknown_2 != 0x01):
-            raise MAControlRequestFailedException(f"Control request failed: unknown_1={response.unknown_1}, unknown_2={response.unknown_2}")
+
+        if response.unknown_1 != 0x01 or response.unknown_2 != 0x01:
+            raise MAControlRequestFailedException(
+                f"Control request failed: unknown_1={response.unknown_1}, unknown_2={response.unknown_2}"
+            )
         # TODO: do we need further checks here?
 
     def _crc_sum(self, frame: bytes) -> int:
         """Calculate frame CRC."""
 
-        return sum(frame) & 0xffff
+        return sum(frame) & 0xFFFF
 
     def _describe_payload(self, payload: bytes) -> str:
         """Return a compact description for debug logging."""
@@ -821,10 +896,14 @@ class Thermostat:
         _LOGGER.debug("[%s] Disconnected.", self._mac_address)
 
         if self._response_future is not None and not self._response_future.done():
-            exception = MAConnectionException("Connection closed while awaiting response")
+            exception = MAConnectionException(
+                "Connection closed while awaiting response"
+            )
             self._response_future.set_exception(exception)
 
-    async def _on_message_received(self, _: BleakGATTCharacteristic, data: bytearray) -> None:
+    async def _on_message_received(
+        self, _: BleakGATTCharacteristic, data: bytearray
+    ) -> None:
         """Handle received messages from the thermostat."""
 
         _LOGGER.debug("[%s] RCV: %s", self._mac_address, data.hex())
@@ -840,8 +919,8 @@ class Thermostat:
                 return
             if len(self._receive_buffer) < size + 2:
                 return
-            frame = self._receive_buffer[:size + 2]
-            self._receive_buffer = self._receive_buffer[size + 2:]
+            frame = self._receive_buffer[: size + 2]
+            self._receive_buffer = self._receive_buffer[size + 2 :]
             self._handle_frame(frame)
 
     def _handle_frame(self, frame: bytes) -> None:

@@ -74,6 +74,40 @@
           "mismatch": "面板状态与请求不符",
           "unknown_result": "结果待确认"
         }
+      },
+      "reported_state": {
+        "name": "面板运行状态",
+        "state": {
+          "off": "关机",
+          "normal": "正常（未细分）",
+          "preheating": "制热预热",
+          "defrosting": "除霜",
+          "waiting": "等待共用外机",
+          "cooling": "制冷",
+          "heating": "制热",
+          "compressor_off": "请求停压缩机",
+          "unmapped": "未识别"
+        }
+      },
+      "panel_response": {
+        "name": "面板响应码"
+      },
+      "link_losses": {
+        "name": "蓝牙意外断开次数"
+      },
+      "info_state": {
+        "name": "面板能力识别",
+        "state": {
+          "pending": "等待读取",
+          "detected": "识别成功",
+          "disabled": "已禁用",
+          "unavailable_info": "读取失败，使用默认配置"
+        }
+      }
+    },
+    "binary_sensor": {
+      "panel_problem": {
+        "name": "面板持续报错"
       }
     }
   },

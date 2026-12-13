@@ -132,28 +132,31 @@ Using Apple Home? Select the `climate` domain when [configuring HomeKit Bridge](
 The Home Assistant climate entity currently supports:
 
 - Power and operation modes: auto, heat, cool, dry, and fan only
-- Heating and cooling setpoints, including the automatic-mode temperature range
+- Heating and cooling setpoints, with a single target or two limits in automatic mode depending on panel capabilities
 - Fan modes: auto, quiet, low, medium, and high
 - Vane modes: auto, fixed positions 1 through 5, and swing
 
-Before every BLE session, the integration asks Home Assistant for the currently
-best connectable Bluetooth path. This allows it to follow ESPHome Bluetooth
-Proxy availability changes instead of keeping the proxy selected at startup.
-Related temperature, fan, and vane changes are queued briefly and applied in
-the same authenticated BLE session to reduce connection churn.
+## Upgrade and connection settings (0.9.0)
 
-Home Assistant's integration menu also provides a diagnostics download with
-the latest decoded status, connection error and firmware information. The
-thermostat PIN is redacted.
+When upgrading from 0.7.x, back up the old folder outside `custom_components`. Replace the entire `mitsubishi_matouch` folder in `/config/custom_components/`, verify that `/config/custom_components/mitsubishi_matouch/manifest.json` exists and restart Home Assistant. Keep the existing configuration entry. You normally do not need to re-enter the PIN or pair HomeKit again.
 
-## Control confirmation and diagnostics (0.7.3)
+Go to Settings → Devices & services → Mitsubishi MELRemo PAR-40MAAC → Configure. Saving the options reloads the selected panel.
 
-For a manual upgrade from 0.7.2, back up the existing folder, replace `/config/custom_components/mitsubishi_matouch` with the new `mitsubishi_matouch` folder, and restart Home Assistant. Keep the existing entry. You normally do not need to enter the PIN again or pair HomeKit again.
+| Option | Default | Behavior |
+|---|---|---|
+| Keep the Bluetooth connection open | Off | Reuses a logged-in session, reads a characteristic about every 8 idle seconds and releases the link after about 75 seconds without polls. This occupies a BLE slot and may prevent the MELRemo phone app from connecting. |
+| Polling interval | 10 seconds | Select 5–60 seconds. Repeated communication failures increase the interval to at most 300 seconds. Success restores your setting. |
+| Read panel capabilities on startup | On | Queries device info once during initial login. Adjusts HVAC modes, temperature step, fan and vane choices. An unsupported probe falls back to normal login. Inconclusive vane data keeps the original controls. |
 
-- Controls share a 0.25-second batching window. The last value for each setting wins. The card waits for panel readback, so it can take a few seconds to update. Confirmation means the settings match. It does not indicate compressor activity.
-- A mismatch triggers another read after 0.5 seconds. If a write loses its reply, the integration tries one read-only reconnection within the remaining time. For an unconfirmed result, check the panel or wait for the next poll before retrying. Background polls never replay old controls.
-- Each poll has a 45-second timeout budget plus connection cleanup. The normal 10-second interval increases to 20, 40, 80, 160 and finally 300 seconds after repeated failures. Success resets it. Sessions still use short connections. Avoid connecting with MELRemo at the same time.
-- The device diagnostics show advertisement signal strength, last poll duration, consecutive failed polls, last successful poll and last control result. The optional advertisement source is disabled by default. It identifies the scanner that reported the advertisement and may differ from the connection path. Diagnostics reset on reload or restart.
+Start with the defaults and confirm status and HomeKit operation before trying persistent mode. Home Assistant selects an available Bluetooth route on reconnect. Previously attempted commands are never replayed.
+
+## Control confirmation and diagnostics
+
+- Controls share a 0.25-second batching window. The last value for each setting wins. Each poll has a 45-second budget plus cleanup. A mismatch triggers another read after 0.5 seconds. A lost write response can trigger one read-only reconnection within the remaining time.
+- Device diagnostics include the last control result, successful poll time, duration, failed poll count, advertisement signal, unexpected disconnects and capability detection. The optional advertisement source is disabled by default and can differ from the connection path. Download diagnostics to see modes, fan steps, temperature step and indoor unit count. The export excludes the PIN.
+- Panel operating state prioritizes explicit preheat, defrost, shared outdoor unit wait, cooling, heating and compressor stop requests. Normal (unspecified) does not establish compressor activity. The climate attribute `action_source` distinguishes panel feedback (`panel`), fan mode (`mode`), temperature estimates (`estimate`) and missing information (`unknown`). Verify actual compressor operation independently before relying on it for automations.
+- Panel response code shows the protocol result. `0x00` indicates successful communication. A controller in a menu may return `0x09`. Exit the menu and check the display. Repeated identical panel errors spanning at least 3 minutes trigger Persistent panel error. This diagnostic is unavailable on transport failure and clears on success. A protocol reply alone cannot establish a service code such as E4.
+- The live fault history layout has not been verified on the PAR-40MAAC. Use the [offline fault record decoder](docs/protocol-notes.md#offline-fault-records) for extracted records. The integration sends no speculative service requests.
 
 ## Practical Use Cases
 
