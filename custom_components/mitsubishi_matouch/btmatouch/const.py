@@ -84,6 +84,9 @@ class _MAMessageType(EnumBase):
     UNKNOWN_3 = 0x0403 # used during teardown steps
     UNKNOWN_4 = 0x0101 # used during teardown steps, theory: logout?
     UNKNOWN_5 = 0x0103 # used during teardown steps, theory: end session?
+    BEGIN_INFO = 0x0301
+    DEVICE_INFO = 0x0005
+    END_INFO = 0x0303
     STATUS_REQUEST = 0x0205 # request thermostat status
     CONTROL_REQUEST = 0x0105 # control the thermostat
 
@@ -108,6 +111,7 @@ class _MAOperationModeFlags(FlagsEnumBase):
     HEAT = 1 << 4
     DRY = 1 << 5
     AUTO = 1 << 6
+    AUTO_SINGLE = 1 << 7
 
 
 class _MAOtherFlags(FlagsEnumBase):

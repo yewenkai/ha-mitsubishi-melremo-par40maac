@@ -24,6 +24,7 @@ from ._structures import (
     _MAStatusRequest,
     _MAStatusResponse,
 )
+from .capabilities import Capabilities, parse_device_info
 from .const import (
     DEFAULT_COMMAND_TIMEOUT,
     DEFAULT_MAX_CONNECT_RETRIES,
@@ -42,7 +43,6 @@ from .exceptions import (
     MAConnectionException,
     MAControlRequestFailedException,
     MAException,
-    MAInternalException,
     MARequestException,
     MAResponseException,
     MAStateException,
@@ -95,6 +95,11 @@ class Thermostat:
         self._conn: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
         self.persistent = False
+        self.detect_capabilities = False
+        self.info_state = "disabled"
+        self.capabilities: Capabilities | None = None
+        self.single_auto = "40MAAC" in (getattr(ble_device, "name", "") or "").upper()
+        self._notify_tasks: set[asyncio.Task] = set()
         self._authenticated = False
         self._closing = False
         self._idle_task: asyncio.Task | None = None
@@ -107,7 +112,6 @@ class Thermostat:
         self._expected_response_type: int | None = None
 
         self._message_id = 0
-        self._receive_length = 0
         self._receive_buffer = bytes(0)
 
     @property
@@ -181,7 +185,7 @@ class Thermostat:
                 if client is self._conn:
                     await self._on_message_received(sender, data)
 
-            await client.start_notify(_MACharacteristic.NOTIFY, receive)
+            await self._subscribe(client, receive)
 
             if self._firmware_version is None or self._software_version is None:
                 self._firmware_version = await self._async_read_char_str(_MACharacteristic.FIRMWARE_VERSION)
@@ -191,6 +195,39 @@ class Thermostat:
             raise MAConnectionException(f"Could not connect to the device: {ex}") from ex
         except TimeoutError as ex:
             raise MATimeoutException("Timeout during connection attempt") from ex
+
+    async def _subscribe(self, client, receive) -> None:
+        """Fallback only for the specific old ESPHome descriptor failure."""
+        try:
+            await client.start_notify(_MACharacteristic.NOTIFY, receive)
+            return
+        except BleakError as exc:
+            if "does not have a characteristic client config descriptor" not in str(exc):
+                raise
+            backend = getattr(client, "_backend", None)
+            api = getattr(backend, "_client", None)
+            address = getattr(backend, "_address_as_int", None)
+            cleanup = getattr(backend, "_notify_cancels", None)
+            if (not hasattr(api, "bluetooth_gatt_start_notify") or address is None
+                    or not isinstance(cleanup, dict)):
+                raise
+            characteristic = client.services.get_characteristic(_MACharacteristic.NOTIFY)
+            if not characteristic or characteristic.handle in cleanup:
+                raise
+
+        def on_data(_handle, data):
+            if client is not self._conn:
+                return
+            task = asyncio.create_task(receive(characteristic, bytearray(data)))
+            self._notify_tasks.add(task)
+            task.add_done_callback(self._notify_tasks.discard)
+
+        try:
+            cleanup[characteristic.handle] = await api.bluetooth_gatt_start_notify(
+                address, characteristic.handle, on_data, self._command_timeout
+            )
+        except Exception as exc:
+            raise BleakError("ESPHome notification subscription failed") from exc
 
     async def async_disconnect(self) -> None:
         """Disconnect from the thermostat.
@@ -235,8 +272,40 @@ class Thermostat:
         await self._async_write_request(request)
 
         # not sure what this does yet, but seems to be required
+        # PAR-40MAAC capture: session 0 ends before the optional session 3;
+        # session 4 (operation) starts only after session 3 has ended.
+        if self.detect_capabilities and self.info_state == "pending":
+            self.info_state = "unavailable"
+            try:
+                async with asyncio.timeout(10):
+                    self.capabilities = await self._read_capabilities(pin)
+            except MAAuthException:
+                raise
+            except (MAException, ConstructError, TimeoutError, OSError, ValueError) as exc:
+                # Never continue in an ambiguous session. Reconnect without
+                # probing, before any controls can have been written.
+                _LOGGER.debug("Skipping device info (%s)", type(exc).__name__)
+                await self._drop_client()
+                await self.async_connect()
+                await self.async_login(pin)
+                return
+            self.info_state = "detected"
+            self.single_auto = self.capabilities.auto_kind == 1
+
         request = _MAAuthenticatedRequest(message_type=_MAMessageType.UNKNOWN_2, request_flag=0x01, pin=pin)
         await self._async_write_request(request)
+
+    async def _read_capabilities(self, pin: int) -> Capabilities:
+        await self._async_write_request(_MAAuthenticatedRequest(
+            message_type=_MAMessageType.BEGIN_INFO, request_flag=1, pin=pin
+        ))
+        raw = await self._async_write_request(_MAStatusRequest(
+            message_type=_MAMessageType.DEVICE_INFO, request_flag=0
+        ))
+        await self._async_write_request(_MAAuthenticatedRequest(
+            message_type=_MAMessageType.END_INFO, request_flag=1, pin=pin
+        ))
+        return parse_device_info(raw)
 
     async def async_logout(self, pin: int) -> None:
         """Unknown messages at end of connection.
@@ -279,6 +348,8 @@ class Thermostat:
         response_bytes = await self._async_write_request(request)
         response = _MAStatusResponse.from_bytes(response_bytes)
         status = Status._from_struct(response)
+        if status.single_auto:
+            self.single_auto = True
         _LOGGER.debug("[%s] Status payload: %s", self._mac_address, response_bytes.hex())
         _LOGGER.debug("[%s] Status IN: %s", self._mac_address, vars(response))
         #_LOGGER.debug("[%s] Status OUT: %s", self._mac_address, vars(status))
@@ -335,6 +406,9 @@ class Thermostat:
 
         match operation_mode:
             case MAOperationMode.AUTO:
+                if self.single_auto:
+                    return (_MAOperationModeFlags.POWER | _MAOperationModeFlags.AUTO_SINGLE
+                            | _MAOperationModeFlags.COOL | _MAOperationModeFlags.HEAT)
                 return (
                     _MAOperationModeFlags.POWER
                     | _MAOperationModeFlags.AUTO
@@ -522,7 +596,6 @@ class Thermostat:
                     future.exception()
             self._expected_response_type = None
             self._receive_buffer = b""
-            self._receive_length = 0
 
     async def _finish(self, *, logout: bool) -> None:
         try:
@@ -756,25 +829,24 @@ class Thermostat:
 
         _LOGGER.debug("[%s] RCV: %s", self._mac_address, data.hex())
 
-        data_bytes = bytes(data)
+        self._receive_buffer += bytes(data)
+        # Notifications can split the length prefix or contain more than one
+        # frame. The session-3 response is larger than a normal status reply.
+        while len(self._receive_buffer) >= 2:
+            size = int.from_bytes(self._receive_buffer[:2], "little")
+            if not 5 <= size <= 128:
+                self._receive_buffer = b""
+                _LOGGER.warning("Discarded invalid BLE frame length %d", size)
+                return
+            if len(self._receive_buffer) < size + 2:
+                return
+            frame = self._receive_buffer[:size + 2]
+            self._receive_buffer = self._receive_buffer[size + 2:]
+            self._handle_frame(frame)
 
-        if self._receive_length == 0:
-            header = _MAMessageHeader.from_bytes(data_bytes)
-            if header.length > 64:
-                raise MAInternalException(f"Received message too long: {header.length}")
-
-            self._receive_length = header.length
-            self._receive_buffer = data_bytes[2:]
-        else:
-            self._receive_buffer += data_bytes
-
-        if len(self._receive_buffer) != self._receive_length:
-            return
-
-        frame = self._receive_length.to_bytes(2, "little") + self._receive_buffer
-        self._receive_length = 0
-        payload = self._receive_buffer[1:-2]
-        crc = int.from_bytes(self._receive_buffer[-2:], "little")
+    def _handle_frame(self, frame: bytes) -> None:
+        payload = frame[3:-2]
+        crc = int.from_bytes(frame[-2:], "little")
         expected_crc = self._crc_sum(frame[:-2])
         if crc != expected_crc:
             _LOGGER.warning(

@@ -10,7 +10,13 @@ from homeassistant.const import CONF_MAC, CONF_PIN
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import format_mac
 
-from .const import CONF_INTERVAL, CONF_PERSISTENT, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .const import (
+    CONF_CAPABILITIES,
+    CONF_INTERVAL,
+    CONF_PERSISTENT,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+)
 from .schemas import SCHEMA_BLUETOOTH, SCHEMA_USER
 
 
@@ -79,6 +85,18 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle bluetooth discovery."""
 
+        # Renamed panels may keep only the M/RC_ prefix. Do not claim every
+        # unrelated device matching the wildcard in the manifest.
+        name = (discovery_info.name or "").upper()
+        if (
+            not name.startswith("M/RC_40MAAC_")
+            and not discovery_info.address.upper().startswith(
+                ("28:E9:8E:", "58:52:8A:")
+            )
+            and "0277df18-e796-11e6-bf01-fe55135034f3"
+            not in {uuid.lower() for uuid in discovery_info.service_uuids}
+        ):
+            return self.async_abort(reason="not_supported")
         self._discovery_info = discovery_info
 
         await self.async_set_unique_id(self._panel_id(discovery_info.address))
@@ -142,6 +160,9 @@ class PanelOptions(OptionsFlow):
             {
                 vol.Required(
                     CONF_PERSISTENT, default=current.get(CONF_PERSISTENT, False)
+                ): bool,
+                vol.Required(
+                    CONF_CAPABILITIES, default=current.get(CONF_CAPABILITIES, True)
                 ): bool,
                 vol.Required(
                     CONF_INTERVAL,

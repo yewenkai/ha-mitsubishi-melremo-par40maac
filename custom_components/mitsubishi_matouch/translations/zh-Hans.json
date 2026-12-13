@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "not_supported": "无法确认该设备为兼容面板"
     },
     "flow_title": "三菱 MELRemo {name}",
     "step": {
@@ -83,7 +84,8 @@
         "description": "长连接可缩短响应时间，但会占用蓝牙连接槽位，可能影响手机 MELRemo 连接。使用手机前可关闭此选项。",
         "data": {
           "persistent_connection": "保持蓝牙长连接",
-          "poll_interval": "轮询间隔（5 至 60 秒）"
+          "poll_interval": "轮询间隔（5 至 60 秒）",
+          "detect_capabilities": "启动时读取面板能力"
         }
       }
     }

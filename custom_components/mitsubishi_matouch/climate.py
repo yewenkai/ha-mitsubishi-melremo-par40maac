@@ -49,10 +49,12 @@ async def async_setup_entry(
         [MAClimate(entry.runtime_data.coordinator)],
     )
 
+
 async def async_unload_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
     """Unload a config entry."""
 
     return True
+
 
 class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     """Climate entity to represent an MA Touch thermostat."""
@@ -61,7 +63,7 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     _attr_name = None
     _attr_translation_key = "matouch"
 
-    _attr_supported_features = (
+    _BASE_FEATURES = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
         | ClimateEntityFeature.FAN_MODE
@@ -88,10 +90,16 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     if not hasattr(ClimateEntity, "native_temperature_unit"):
         # Compatibility with HA releases predating the native temperature API.
         _attr_temperature_unit = UnitOfTemperature.CELSIUS
-        current_temperature = property(lambda self: self._attr_native_current_temperature)
+        current_temperature = property(
+            lambda self: self._attr_native_current_temperature
+        )
         target_temperature = property(lambda self: self._attr_native_target_temperature)
-        target_temperature_low = property(lambda self: self._attr_native_target_temperature_low)
-        target_temperature_high = property(lambda self: self._attr_native_target_temperature_high)
+        target_temperature_low = property(
+            lambda self: self._attr_native_target_temperature_low
+        )
+        target_temperature_high = property(
+            lambda self: self._attr_native_target_temperature_high
+        )
 
     def __init__(self, coordinator: MACoordinator):
         """Initialize the MA Touch entity."""
@@ -110,6 +118,24 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
             hw_version=coordinator.firmware_version,
         )
 
+        caps = coordinator.capabilities
+        if caps:
+            self._attr_hvac_modes = [
+                mode
+                for mode in HA_TO_MA_HVAC
+                if mode == HVACMode.OFF or mode.value in caps.modes
+            ]
+            # A zero vane field on the 40MAAC does not rule out working vane
+            # controls. Keep the original list when the field is inconclusive.
+            if caps.fan_steps:
+                self._attr_fan_modes = list(caps.speeds)
+            if caps.vertical_vane:
+                self._attr_swing_modes = [
+                    "auto",
+                    *[f"position_{i}" for i in range(1, caps.vertical_vane + 2)],
+                    "swing",
+                ]
+            self._attr_target_temperature_step = caps.step_c
         self._sync_status()
 
     @callback
@@ -122,6 +148,11 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     def _sync_status(self) -> None:
         status = self.coordinator.data
 
+        self._attr_supported_features = self._BASE_FEATURES
+        if self.coordinator.single_auto:
+            self._attr_supported_features &= (
+                ~ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+            )
         match status.operation_mode:
             case MAOperationMode.AUTO:
                 self._attr_min_temp = (
@@ -134,9 +165,14 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
                     if status.max_auto_temperature is not None
                     else MA_MAX_TEMP
                 )
-                self._attr_native_target_temperature = None
-                self._attr_native_target_temperature_high = status.cool_setpoint
-                self._attr_native_target_temperature_low = status.heat_setpoint
+                if self.coordinator.single_auto:
+                    self._attr_native_target_temperature = status.cool_setpoint
+                    self._attr_native_target_temperature_high = None
+                    self._attr_native_target_temperature_low = None
+                else:
+                    self._attr_native_target_temperature = None
+                    self._attr_native_target_temperature_high = status.cool_setpoint
+                    self._attr_native_target_temperature_low = status.heat_setpoint
             case MAOperationMode.HEAT:
                 self._attr_min_temp = (
                     status.min_heat_temperature
@@ -230,16 +266,24 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
         try:
             if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
                 match self.coordinator.requested_mode:
+                    case MAOperationMode.AUTO if self.coordinator.single_auto:
+                        await self.coordinator.async_set_cool_setpoint(temperature)
                     case MAOperationMode.HEAT:
                         await self.coordinator.async_set_heat_setpoint(temperature)
                     case MAOperationMode.COOL | MAOperationMode.DRY:
                         await self.coordinator.async_set_cool_setpoint(temperature)
                     case _:
-                        raise ServiceValidationError("Target setpoint is ambiguous in this mode")
+                        raise ServiceValidationError(
+                            "Target setpoint is ambiguous in this mode"
+                        )
 
             target_low = kwargs.get(ATTR_TARGET_TEMP_LOW)
             target_high = kwargs.get(ATTR_TARGET_TEMP_HIGH)
             if target_low is not None or target_high is not None:
+                if self.coordinator.single_auto:
+                    raise ServiceValidationError(
+                        "This panel uses a single automatic setpoint"
+                    )
                 await self.coordinator.async_set_targets(
                     heat_setpoint=target_low,
                     cool_setpoint=target_high,

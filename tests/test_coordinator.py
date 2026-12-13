@@ -68,6 +68,10 @@ def coordinator(monkeypatch):
     )
     entry.runtime_data.coordinator = obj
     panel = obj._thermostat = MagicMock()
+    panel.capabilities = panel.uptime = None
+    panel.single_auto = False
+    panel.info_state = "disabled"
+    panel.sessions = panel.keepalive_failures = panel.link_losses = 0
     panel.__aenter__.return_value = panel
     panel.__aexit__.return_value = False
     panel.async_apply_controls = AsyncMock()
@@ -387,3 +391,29 @@ async def test_connection_options_preserve_existing_settings():
         {"poll_interval": 30, "persistent_connection": True}
     )
     assert saved["data"]["other"] == 1 and saved["data"]["persistent_connection"]
+
+
+@pytest.mark.asyncio
+async def test_single_setpoint_and_capability_filter(coordinator):
+    from custom_components.mitsubishi_matouch.btmatouch.capabilities import (
+        parse_device_info,
+    )
+    from custom_components.mitsubishi_matouch.climate import (
+        ClimateEntityFeature,
+        MAClimate,
+    )
+
+    frame = bytearray(82)
+    frame[0], frame[7], frame[29] = 5, 0x2F, 0x0A
+    panel = coordinator._thermostat
+    panel.capabilities = parse_device_info(frame)
+    panel.single_auto = True
+    coordinator.data = status(MAOperationMode.AUTO)
+    entity = MAClimate(coordinator)
+    assert "quiet" not in entity.fan_modes and "position_5" in entity.swing_modes
+    assert entity.native_target_temperature == 25
+    assert entity.native_target_temperature_low is None
+    assert not entity.supported_features & ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+    panel.async_get_status.return_value = coordinator.data
+    await entity.async_set_temperature(temperature=25)
+    assert panel.async_apply_controls.await_args.kwargs["cool_setpoint"] == 25

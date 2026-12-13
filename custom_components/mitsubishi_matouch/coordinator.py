@@ -20,7 +20,7 @@ from .btmatouch.exceptions import (
     MATimeoutException,
 )
 from .btmatouch.thermostat import Status, Thermostat
-from .const import CONF_PERSISTENT
+from .const import CONF_CAPABILITIES, CONF_PERSISTENT
 from .models import MAConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,6 +69,11 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             CONF_PERSISTENT, False
         )
         self._thermostat.persistent = self.persistent
+        self._thermostat.detect_capabilities = getattr(config_entry, "options", {}).get(
+            CONF_CAPABILITIES, True
+        )
+        if self._thermostat.detect_capabilities:
+            self._thermostat.info_state = "pending"
         self._mac_address = ble_device.address.upper()
         self._base_interval = scan_interval
         self._queued: _Batch | None = None
@@ -96,6 +101,14 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             await asyncio.gather(*pending, return_exceptions=True)
         if self.persistent:
             await self._thermostat.async_close(shutdown=True)
+
+    @property
+    def capabilities(self):
+        return self._thermostat.capabilities
+
+    @property
+    def single_auto(self) -> bool:
+        return self._thermostat.single_auto
 
     @property
     def firmware_version(self) -> str | None:
@@ -277,7 +290,8 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         # Use the same half-degree rounding as the BLE encoder before comparison.
         for key in ("heat_setpoint", "cool_setpoint"):
             if key in changes:
-                changes[key] = round(changes[key] * 2) / 2
+                step = self.capabilities.step_c if self.capabilities else 0.5
+                changes[key] = round(changes[key] / step) * step
         batch = self._queued
         if batch is None:
             batch = self._queued = _Batch()

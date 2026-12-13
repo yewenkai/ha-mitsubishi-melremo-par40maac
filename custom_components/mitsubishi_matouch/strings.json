@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "not_supported": "Could not identify a compatible panel"
     },
     "flow_title": "Mitsubishi MELRemo {name}",
     "step": {
@@ -83,7 +84,8 @@
         "description": "A persistent connection holds a BLE slot and may block the MELRemo app. Turn it off before connecting from a phone.",
         "data": {
           "persistent_connection": "Keep the Bluetooth connection open",
-          "poll_interval": "Polling interval (5 to 60 seconds)"
+          "poll_interval": "Polling interval (5 to 60 seconds)",
+          "detect_capabilities": "Read panel capabilities on startup"
         }
       }
     }

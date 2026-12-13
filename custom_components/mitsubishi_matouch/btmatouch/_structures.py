@@ -18,16 +18,23 @@ from construct_typed import (
     csfield,
 )
 
+try:
+    from construct_typed import csfield_const
+except ImportError:  # construct-typing 0.5.x
+    def csfield_const(subcon, value):
+        return csfield(Const(value, subcon))
+
+
 from ._adapters import (
     _MATemperature,
 )
 from .const import (
-    _MAMessageType,
-    _MAResult,
-    _MAOperationModeFlags,
-    MAVaneMode,
     MAFanMode,
+    MAVaneMode,
+    _MAMessageType,
+    _MAOperationModeFlags,
     _MAOtherFlags,
+    _MAResult,
 )
 
 __all__: list[str] = []
@@ -91,9 +98,9 @@ class _MAAuthenticatedRequest(_MARequest):
     """Authenticated request with a PIN."""
 
     pin: int = csfield(Int16ul)
-    unknown_1: int = csfield(Const(0x00, Int8un))
-    unknown_2: int = csfield(Const(0x00, Int8un))
-    unknown_3: int = csfield(Const(0x00, Int8un))
+    unknown_1: int = csfield_const(Int8un, 0x00)
+    unknown_2: int = csfield_const(Int8un, 0x00)
+    unknown_3: int = csfield_const(Int8un, 0x00)
 
 
 @dataclass
@@ -170,8 +177,8 @@ class _MAControlRequest(_MARequest):
     unknown_setpoint_2: float = csfield(_MATemperature(Bytes(2)))
     unknown_setpoint_3: float = csfield(_MATemperature(Bytes(2)))
     vane_fan_mode: int = csfield(Int8un)
-    unknown_1: int = csfield(Const(0x00, Int8un))
-    unknown_2: int = csfield(Const(0x00, Int8un))
+    unknown_1: int = csfield_const(Int8un, 0x00)
+    unknown_2: int = csfield_const(Int8un, 0x00)
 
 
 @dataclass

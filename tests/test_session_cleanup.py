@@ -21,7 +21,7 @@ async def test_cancel_during_login_releases_lock_and_partial_frame():
     started = asyncio.Event()
 
     async def login(**kwargs):
-        panel._receive_length = 12
+        panel._receive_buffer = b"partial"
         panel._response_future = asyncio.get_running_loop().create_future()
         started.set()
         await asyncio.Event().wait()
@@ -34,7 +34,7 @@ async def test_cancel_during_login_releases_lock_and_partial_frame():
         await task
     assert not panel._connection_lock.locked()
     assert panel._conn is None and panel._response_future is None
-    assert panel._receive_length == 0
+    assert panel._receive_buffer == b""
     client.disconnect.assert_awaited_once()
 
 

@@ -1,5 +1,6 @@
 """Diagnostics support for Mitsubishi MELRemo thermostats."""
 
+from dataclasses import asdict
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -18,6 +19,15 @@ async def async_get_config_entry_diagnostics(
 
     return {
         "device": {
+            "capabilities": asdict(coordinator.capabilities)
+            if coordinator.capabilities
+            else None,
+            "capability_status": coordinator._thermostat.info_state,
+            "persistent_connection": coordinator.persistent,
+            "sessions": coordinator._thermostat.sessions,
+            "link_losses": coordinator._thermostat.link_losses,
+            "uptime_seconds": coordinator._thermostat.uptime,
+            "keepalive_failures": coordinator._thermostat.keepalive_failures,
             "firmware_version": coordinator.firmware_version,
             "software_version": coordinator.software_version,
             "last_update_success": coordinator.last_update_success,

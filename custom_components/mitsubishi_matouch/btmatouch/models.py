@@ -1,20 +1,20 @@
 """Models for the btmatouch library."""
 
 from __future__ import annotations
-from typing import Self
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Self
 
 from ._structures import (
-    _MAStruct,
     _MAStatusResponse,
+    _MAStruct,
 )
 from .const import (
-    MAOperationMode,
-    _MAOperationModeFlags,
     MAFanMode,
+    MAOperationMode,
     MAVaneMode,
+    _MAOperationModeFlags,
 )
 
 __all__ = [
@@ -57,6 +57,7 @@ class Status(_BaseModel[_MAStatusResponse]):
     vane_mode: MAVaneMode
     hold: bool
     operation_mode: MAOperationMode
+    single_auto: bool = False
 
     @classmethod
     def _from_struct(cls, struct: _MAStatusResponse) -> Self:
@@ -73,14 +74,27 @@ class Status(_BaseModel[_MAStatusResponse]):
             fan_mode=struct.fan_mode,
             vane_mode=struct.vane_mode,
             hold=struct.hold,
-            operation_mode=MAOperationMode.AUTO if struct.operation_mode_flags & (_MAOperationModeFlags.FAN|_MAOperationModeFlags.AUTO) == (_MAOperationModeFlags.FAN|_MAOperationModeFlags.AUTO)
-            else MAOperationMode.DRY if struct.operation_mode_flags & (_MAOperationModeFlags.FAN|_MAOperationModeFlags.DRY|_MAOperationModeFlags.HEAT) == (_MAOperationModeFlags.FAN|_MAOperationModeFlags.DRY|_MAOperationModeFlags.HEAT)
-            else MAOperationMode.HEAT if struct.operation_mode_flags & (_MAOperationModeFlags.FAN|_MAOperationModeFlags.HEAT) == (_MAOperationModeFlags.FAN|_MAOperationModeFlags.HEAT)
-            else MAOperationMode.COOL if struct.operation_mode_flags & (_MAOperationModeFlags.FAN|_MAOperationModeFlags.COOL) == (_MAOperationModeFlags.FAN|_MAOperationModeFlags.COOL)
-            else MAOperationMode.FAN if struct.operation_mode_flags & _MAOperationModeFlags.FAN
-            else MAOperationMode.OFF,
+            single_auto=bool(
+                struct.operation_mode_flags & _MAOperationModeFlags.AUTO_SINGLE
+            ),
+            operation_mode=_decode_mode(struct.operation_mode_flags),
         )
 
     @classmethod
     def _struct_type(cls) -> type[_MAStatusResponse]:
         return _MAStatusResponse
+
+
+def _decode_mode(flags: _MAOperationModeFlags) -> MAOperationMode:
+    """Status frames report power in bit 1, unlike outbound control frames."""
+    if not flags & _MAOperationModeFlags.FAN:
+        return MAOperationMode.OFF
+    if flags & (_MAOperationModeFlags.AUTO | _MAOperationModeFlags.AUTO_SINGLE):
+        return MAOperationMode.AUTO
+    if flags & _MAOperationModeFlags.DRY and flags & _MAOperationModeFlags.HEAT:
+        return MAOperationMode.DRY
+    if flags & _MAOperationModeFlags.HEAT:
+        return MAOperationMode.HEAT
+    if flags & _MAOperationModeFlags.COOL:
+        return MAOperationMode.COOL
+    return MAOperationMode.FAN
