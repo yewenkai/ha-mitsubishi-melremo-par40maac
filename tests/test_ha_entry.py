@@ -25,7 +25,8 @@ from custom_components.mitsubishi_matouch.btmatouch.thermostat import Thermostat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", [False, True])
-async def test_ha_entry_smoke(tmp_path, fault):
+@pytest.mark.parametrize("hybrid", [False, True])
+async def test_ha_entry_smoke(tmp_path, fault, hybrid):
     hass = HomeAssistant(str(tmp_path))
     hass.config_entries = SimpleNamespace(
         async_forward_entry_setups=AsyncMock(),
@@ -42,7 +43,9 @@ async def test_ha_entry_smoke(tmp_path, fault):
             data={"pin": "0000"},
             unique_id="aa:bb:cc:dd:ee:ff",
             discovery_keys=MappingProxyType({}),
-            options={"persistent_connection": True},
+            options={"adaptive_polling": True, "hybrid_connection": True}
+            if hybrid
+            else {"persistent_connection": True},
             state=ConfigEntryState.SETUP_IN_PROGRESS,
         )
         assert config_flow.MAConfigFlow.async_supports_options_flow(entry)
@@ -72,10 +75,14 @@ async def test_ha_entry_smoke(tmp_path, fault):
         ):
             assert await integration.async_setup_entry(hass, entry)
             co = entry.runtime_data.coordinator
+            assert co.hybrid is hybrid
+            assert co._thermostat.ready is (not hybrid and not fault)
+            assert entry.unique_id == "aa:bb:cc:dd:ee:ff"
+            assert entry.data["pin"] == "0000"
             entities = []
             for mod in (climate, sensor, binary_sensor):
                 await mod.async_setup_entry(hass, entry, entities.extend)
-            assert len(entities) == 12
+            assert len(entities) == 14
             assert entities[0].available is not fault
             assert entities[-1].available
             if fault:
@@ -84,6 +91,12 @@ async def test_ha_entry_smoke(tmp_path, fault):
                 await co.async_refresh()
             await co.async_set_operation_mode(MAOperationMode.HEAT)
             assert co.last_control == "confirmed" and co._thermostat.ready
+            if hybrid:
+                deadline = co._thermostat.reuse_until
+                sessions = co._thermostat.sessions
+                await co.async_refresh()
+                assert co._thermostat.sessions == sessions
+                assert co._thermostat.reuse_until == deadline
             assert await integration.async_unload_entry(hass, entry)
             assert not co._thermostat.ready
     finally:

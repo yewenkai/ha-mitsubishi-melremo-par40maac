@@ -92,6 +92,12 @@
       "panel_response": {
         "name": "面板响应码"
       },
+      "connection_source": {
+        "name": "最近成功通信的蓝牙适配器"
+      },
+      "success_rate": {
+        "name": "近 24 小时通信成功率"
+      },
       "link_losses": {
         "name": "蓝牙意外断开次数"
       },
@@ -117,6 +123,8 @@
         "title": "面板连接设置",
         "description": "长连接可缩短响应时间，但会占用蓝牙连接槽位，可能影响手机 MELRemo 连接。使用手机前可关闭此选项。",
         "data": {
+          "adaptive_polling": "自适应错峰轮询（关机后 1、2、5 分钟）",
+          "hybrid_connection": "控制后复用连接 60 秒（长连接优先）",
           "persistent_connection": "保持蓝牙长连接",
           "poll_interval": "轮询间隔（5 至 60 秒）",
           "detect_capabilities": "启动时读取面板能力"

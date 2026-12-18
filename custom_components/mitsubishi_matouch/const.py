@@ -76,3 +76,5 @@ DEFAULT_SCAN_INTERVAL = 10
 CONF_PERSISTENT = "persistent_connection"
 CONF_INTERVAL = "poll_interval"
 CONF_CAPABILITIES = "detect_capabilities"
+CONF_ADAPTIVE = "adaptive_polling"
+CONF_HYBRID = "hybrid_connection"

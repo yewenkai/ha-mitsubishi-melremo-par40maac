@@ -60,7 +60,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
         config=config, coordinator=coordinator
     )
 
-    if coordinator.persistent:
+    if coordinator.persistent or coordinator.hybrid:
 
         async def stop(_event):
             await coordinator.async_shutdown()

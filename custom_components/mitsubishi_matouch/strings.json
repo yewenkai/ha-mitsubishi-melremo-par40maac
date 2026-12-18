@@ -92,6 +92,12 @@
       "panel_response": {
         "name": "Panel response code"
       },
+      "connection_source": {
+        "name": "Adapter at last successful read"
+      },
+      "success_rate": {
+        "name": "Communication success rate (24 h)"
+      },
       "link_losses": {
         "name": "Unexpected Bluetooth disconnections"
       },
@@ -117,6 +123,8 @@
         "title": "Panel connection settings",
         "description": "A persistent connection holds a BLE slot and may block the MELRemo app. Turn it off before connecting from a phone.",
         "data": {
+          "adaptive_polling": "Stagger polls and back off when off (1, 2, 5 minutes)",
+          "hybrid_connection": "Reuse connection for 60 seconds after control (persistent takes priority)",
           "persistent_connection": "Keep the Bluetooth connection open",
           "poll_interval": "Polling interval (5 to 60 seconds)",
           "detect_capabilities": "Read panel capabilities on startup"

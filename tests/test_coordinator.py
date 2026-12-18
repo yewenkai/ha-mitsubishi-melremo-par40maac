@@ -244,7 +244,7 @@ async def test_native_climate_and_diagnostic_sensors(coordinator):
     )
     sensors = []
     await sensor.async_setup_entry(coordinator.hass, entry, sensors.extend)
-    assert len(sensors) == len({s.unique_id for s in sensors}) == 10
+    assert len(sensors) == len({s.unique_id for s in sensors}) == 12
     assert all(
         s.device_info["connections"] == entity.device_info["connections"]
         for s in sensors
@@ -385,12 +385,75 @@ async def test_connection_options_preserve_existing_settings():
     schema = form["data_schema"]
     assert schema({})["persistent_connection"] is False
     assert schema({})["poll_interval"] == 10
+    assert not schema({})["hybrid_connection"]
+    assert not schema({})["adaptive_polling"]
     with pytest.raises(Invalid):
         schema({"poll_interval": 0})
     saved = await flow.async_step_init(
         {"poll_interval": 30, "persistent_connection": True}
     )
     assert saved["data"]["other"] == 1 and saved["data"]["persistent_connection"]
+
+
+@pytest.mark.asyncio
+async def test_progressive_idle_reset_and_control(coordinator, monkeypatch):
+    co = coordinator
+    co.hass.data = {}
+    panel = co._thermostat
+    panel.async_get_status.return_value = status(OFF)
+    await co.async_refresh()
+    assert co.update_interval.total_seconds() == 10
+    co.adaptive = True
+    monkeypatch.setattr(module, "POLL_SPACING", 0)
+    for delay in [60, 120, 300, 300]:
+        await co.async_refresh()
+        assert co.update_interval.total_seconds() == delay
+    panel.async_get_status.return_value = status(HEAT)
+    await co.async_set_operation_mode(HEAT)
+    assert co.update_interval.total_seconds() == 5
+    await co.async_refresh()
+    assert co.update_interval.total_seconds() == 10
+    panel.async_get_status.side_effect = [
+        status(OFF),
+        MAConnectionException(),
+        status(OFF),
+    ]
+    for delay in [60, 20, 60]:
+        await co.async_refresh()
+        assert co.update_interval.total_seconds() == delay
+    assert co.success_rate == 90
+
+
+@pytest.mark.asyncio
+async def test_shared_stagger_skips_controls(coordinator, monkeypatch):
+    coordinator.hass.data = {}
+    coordinator.adaptive = True
+    monkeypatch.setattr(module, "monotonic", lambda: 10)
+    sleep = AsyncMock()
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    sleep.assert_awaited_once_with(0.5)
+    await coordinator.async_set_operation_mode(HEAT)
+    assert coordinator.hass.data["mitsubishi_matouch_next_poll"] == 11
+
+
+@pytest.mark.asyncio
+async def test_source_requires_unique_live_slot(coordinator, monkeypatch):
+    import habluetooth
+
+    slots = []
+    manager = SimpleNamespace(async_current_allocations=lambda: slots)
+    monkeypatch.setattr(habluetooth, "get_manager", lambda: manager)
+    for names, expected in [(["a"], "a"), (["a", "b"], None), ([], None), (["b"], "b")]:
+        slots[:] = [
+            SimpleNamespace(source=n, slots=3, allocated=["aa:bb:cc:dd:ee:ff"])
+            for n in names
+        ]
+        await coordinator.async_refresh()
+        assert coordinator.connection_source == expected
+        assert coordinator.source == "proxy"
+    assert coordinator.source_changes == 1
 
 
 @pytest.mark.asyncio

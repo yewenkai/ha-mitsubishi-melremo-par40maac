@@ -11,7 +11,9 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import format_mac
 
 from .const import (
+    CONF_ADAPTIVE,
     CONF_CAPABILITIES,
+    CONF_HYBRID,
     CONF_INTERVAL,
     CONF_PERSISTENT,
     DEFAULT_SCAN_INTERVAL,
@@ -78,6 +80,7 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"MA Touch {mac_address}",
             data={"mac_address": mac_address, "pin": pin},
+            options={CONF_ADAPTIVE: True, CONF_HYBRID: True},
         )
 
     async def async_step_bluetooth(
@@ -137,6 +140,7 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=self._discovery_info.name or f"MA Touch {mac_address}",
             data={"pin": pin},
+            options={CONF_ADAPTIVE: True, CONF_HYBRID: True},
         )
 
 
@@ -158,6 +162,12 @@ class PanelOptions(OptionsFlow):
         current = self.config_entry.options
         schema = vol.Schema(
             {
+                vol.Required(
+                    CONF_ADAPTIVE, default=current.get(CONF_ADAPTIVE, False)
+                ): bool,
+                vol.Required(
+                    CONF_HYBRID, default=current.get(CONF_HYBRID, False)
+                ): bool,
                 vol.Required(
                     CONF_PERSISTENT, default=current.get(CONF_PERSISTENT, False)
                 ): bool,

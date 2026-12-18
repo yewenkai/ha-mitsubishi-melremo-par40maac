@@ -24,6 +24,8 @@ from .coordinator import MACoordinator
 from .models import MAConfigEntry
 
 SENSORS = (
+    SensorEntityDescription(key="connection_source", icon="mdi:bluetooth-connect"),
+    SensorEntityDescription(key="success_rate", native_unit_of_measurement="%"),
     SensorEntityDescription(
         key="reported_state",
         device_class=SensorDeviceClass.ENUM,

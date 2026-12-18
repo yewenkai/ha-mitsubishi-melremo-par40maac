@@ -19,6 +19,15 @@ async def async_get_config_entry_diagnostics(
 
     return {
         "device": {
+            "adaptive_polling": coordinator.adaptive,
+            "hybrid_connection": coordinator.hybrid,
+            "quality_24h": coordinator.quality.summary(),
+            "connection_source_changes_since_setup": coordinator.source_changes,
+            "last_phases_ms": {
+                "connect_ms": coordinator._thermostat.connect_ms,
+                "login_ms": coordinator._thermostat.login_ms,
+                **coordinator.quality.phases,
+            },
             "panel_error": coordinator.panel_error,
             "panel_problem": coordinator.panel_problem,
             "capabilities": asdict(coordinator.capabilities)

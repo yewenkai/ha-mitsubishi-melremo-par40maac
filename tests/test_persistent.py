@@ -54,6 +54,16 @@ async def test_keepalive_reuse_and_shutdown(panel):
 
 
 @pytest.mark.asyncio
+async def test_hybrid_expires_without_another_poll(panel):
+    panel.persistent = False
+    async with panel:
+        panel.reuse_until = lib.monotonic() + 0.05
+    await asyncio.wait_for(panel._idle_task, 1)
+    assert not panel.ready
+    panel.async_logout.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_keepalive_failure_drops_then_reconnects(panel):
     panel._async_read_char.side_effect = MAConnectionException()
     async with panel:

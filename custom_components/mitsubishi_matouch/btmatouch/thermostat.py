@@ -96,6 +96,8 @@ class Thermostat:
         self._conn: BleakClient | None = None
         self._connection_lock = asyncio.Lock()
         self.persistent = False
+        self.reuse_until = 0.0
+        self.connect_ms = self.login_ms = None
         self.detect_capabilities = False
         self.info_state = "disabled"
         self.capabilities: Capabilities | None = None
@@ -605,12 +607,21 @@ class Thermostat:
             self._stop_idle()
             if self._closing:
                 raise MAStateException("Panel is shutting down")
-            if self.persistent and self.ready:
+            self.connect_ms = self.login_ms = None
+            if self.ready and (self.persistent or monotonic() < self.reuse_until):
                 return self
             if self._session_started is not None:
                 await self._drop_client()
-            await self.async_connect()
-            await self.async_login(pin=self._pin)
+            start = monotonic()
+            try:
+                await self.async_connect()
+            finally:
+                self.connect_ms = round((monotonic() - start) * 1000)
+            start = monotonic()
+            try:
+                await self.async_login(pin=self._pin)
+            finally:
+                self.login_ms = round((monotonic() - start) * 1000)
             self._authenticated = True
             self.sessions += 1
             self._session_started = monotonic()
@@ -667,8 +678,10 @@ class Thermostat:
     async def _idle(self) -> None:
         """Use a non-mutating GATT read between polls. Never keep an orphan alive."""
         deadline = monotonic() + IDLE_RELEASE
+        if not self.persistent:
+            deadline = min(deadline, self.reuse_until)
         while True:
-            await asyncio.sleep(KEEPALIVE_INTERVAL)
+            await asyncio.sleep(min(KEEPALIVE_INTERVAL, max(0, deadline - monotonic())))
             async with self._connection_lock:
                 if self._idle_task is not asyncio.current_task():
                     return
@@ -699,7 +712,11 @@ class Thermostat:
         traceback: TracebackType | None,
     ) -> None:
         try:
-            if exc_type is None and self.persistent and self.ready:
+            if (
+                exc_type is None
+                and self.ready
+                and (self.persistent or monotonic() < self.reuse_until)
+            ):
                 self._idle_task = asyncio.create_task(
                     self._idle(), name="MELRemo BLE keepalive"
                 )

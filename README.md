@@ -136,7 +136,14 @@ The Home Assistant climate entity currently supports:
 - Fan modes: auto, quiet, low, medium, and high
 - Vane modes: auto, fixed positions 1 through 5, and swing
 
-## Upgrade and connection settings (0.9.0)
+## Upgrade and connection settings (0.10.0)
+
+Upgrade 0.9.0 in place. Keep the config entry, PIN and entity IDs. No new pairing is needed. Existing entries retain their settings. Enable the two options per panel under Configure. Newly paired entries enable both by default.
+
+- Adaptive polling spaces background starts by at least 0.5 s. Running panels use the configured interval. Consecutive OFF reads schedule 60, 120, then 300 s between checks, capped at 300 s. Wall controls may take around five minutes to appear. HA controls bypass the polling delay and schedule a follow-up after 5 s. Errors reset the OFF sequence and use failure backoff.
+- Hybrid mode retains the link for 60 s after control readback. Further controls extend it, polls do not. This can temporarily block phone access. Persistent mode takes precedence.
+
+New sensors report the adapter at the last successful read (only when a unique slot is visible) and rolling 24-hour communication success. Each refresh counts once. Control confirmation is tracked separately. Download diagnostics for sample count, mean and P95 successful duration, link losses, recent connect/login/write/read timings and observed adapter changes since setup. Reload resets metrics. Adapter addresses are excluded from diagnostics.
 
 When upgrading from 0.7.x, back up the old folder outside `custom_components`. Replace the entire `mitsubishi_matouch` folder in `/config/custom_components/`, verify that `/config/custom_components/mitsubishi_matouch/manifest.json` exists and restart Home Assistant. Keep the existing configuration entry. You normally do not need to re-enter the PIN or pair HomeKit again.
 

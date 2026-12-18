@@ -21,14 +21,24 @@ from .btmatouch.exceptions import (
     MATimeoutException,
 )
 from .btmatouch.thermostat import Status, Thermostat
-from .const import CONF_CAPABILITIES, CONF_PERSISTENT
+from .const import (
+    CONF_ADAPTIVE,
+    CONF_CAPABILITIES,
+    CONF_HYBRID,
+    CONF_PERSISTENT,
+    DOMAIN,
+)
 from .models import MAConfigEntry
+from .quality import Quality
 
 _LOGGER = logging.getLogger(__name__)
 CONTROL_DEBOUNCE_SECONDS = 0.25
 POLL_TIMEOUT = 45
 MAX_INTERVAL = 300
 VERIFY_DELAY = 0.5
+OFF_DELAYS = (60, 120, 300)
+HYBRID_SECONDS = 60
+POLL_SPACING = 0.5
 
 
 @dataclass
@@ -70,6 +80,11 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             CONF_PERSISTENT, False
         )
         self._thermostat.persistent = self.persistent
+        options = getattr(config_entry, "options", {})
+        self.adaptive = options.get(CONF_ADAPTIVE, False)
+        self.hybrid = options.get(CONF_HYBRID, False) and not self.persistent
+        self._off_step = 0
+        self.quality = Quality()
         self._thermostat.detect_capabilities = getattr(config_entry, "options", {}).get(
             CONF_CAPABILITIES, True
         )
@@ -86,6 +101,9 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         self.duration_ms: int | None = None
         self.rssi: int | None = None
         self.source: str | None = None
+        self.connection_source: str | None = None
+        self._previous_source: str | None = None
+        self.source_changes = 0
         self.last_control = "none"
         self.panel_error: str | None = None
         self._panel_error_since: float | None = None
@@ -132,8 +150,60 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        if self.persistent:
+        if self.persistent or self.hybrid:
             await self._thermostat.async_close(shutdown=True)
+
+    @property
+    def success_rate(self):
+        return self.quality.rate
+
+    def _observe_connection(self):
+        """Inspect the live slot before logout. Never infer routing from RSSI."""
+        try:
+            from habluetooth import get_manager
+
+            allocations = get_manager().async_current_allocations() or []
+            sources = {
+                slot.source
+                for slot in allocations
+                if slot.slots > 0
+                and any(addr.upper() == self._mac_address for addr in slot.allocated)
+            }
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+            sources = set()
+        self.connection_source = next(iter(sources)) if len(sources) == 1 else None
+        if self.connection_source:
+            if (
+                self._previous_source
+                and self._previous_source != self.connection_source
+            ):
+                self.source_changes += 1
+            self._previous_source = self.connection_source
+
+    def _next_delay(self, mode, controlled):
+        if not self.adaptive:
+            return self._base_interval
+        if controlled or mode != MAOperationMode.OFF:
+            self._off_step = 0
+            return 5 if controlled else self._base_interval
+        delay = OFF_DELAYS[self._off_step]
+        self._off_step = min(self._off_step + 1, len(OFF_DELAYS) - 1)
+        return delay
+
+    async def _stagger(self):
+        # Reserve only the start time, never hold a lock across BLE I/O.
+        key = f"{DOMAIN}_next_poll"
+        now = monotonic()
+        slot = max(now, self.hass.data.get(key, now))
+        self.hass.data[key] = slot + POLL_SPACING
+        if slot > now:
+            await asyncio.sleep(slot - now)
+
+    def _can_reuse(self):
+        return (
+            self.persistent
+            or (self.hybrid and monotonic() < self._thermostat.reuse_until)
+        ) and self._thermostat.ready
 
     @property
     def capabilities(self):
@@ -169,7 +239,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         self.rssi = info.rssi if info else None
         self.source = info.source if info else None
         # Connected panels may stop advertising. Only look up a new route on reconnect.
-        if not self.persistent or not self._thermostat.ready:
+        if not self._can_reuse():
             device = bluetooth.async_ble_device_from_address(
                 self.hass, self._mac_address, connectable=True
             )
@@ -181,24 +251,35 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         async with self._thermostat as panel:
             if batch is not None and not verify_only:
                 batch.attempted = True
+                write_start = monotonic()
                 await panel.async_apply_controls(
                     current_operation_mode=self.data.operation_mode
                     if self.data
                     else None,
                     **batch.targets,
                 )
+                self.quality.phases["write_ms"] = round(
+                    (monotonic() - write_start) * 1000
+                )
+            read_start = monotonic()
             status = await panel.async_get_status()
             if batch and batch.mismatches(status):
                 # Some panels acknowledge a write before updating the status frame.
                 await asyncio.sleep(VERIFY_DELAY)
                 status = await panel.async_get_status()
+            self.quality.phases["readback_ms"] = round(
+                (monotonic() - read_start) * 1000
+            )
             if batch:
+                if self.hybrid:
+                    panel.reuse_until = monotonic() + HYBRID_SECONDS
                 # Preserve a complete readback if only logout/disconnect times out.
                 batch.result = status
+            self._observe_connection()
             return status
 
     async def _poll(self, batch: _Batch | None) -> Status:
-        reused = self.persistent and self._thermostat.ready
+        reused = self._can_reuse()
         try:
             return await self._session(batch)
         except (MAAuthException, MAControlRequestFailedException, MAPanelError):
@@ -216,6 +297,10 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         batch = self._active
         if batch is not None and batch.task is not asyncio.current_task():
             batch = None
+        if batch is None and self.adaptive:
+            await self._stagger()
+        self.quality.phases = {}
+        self._thermostat.connect_ms = self._thermostat.login_ms = None
         started = monotonic()
         try:
             try:
@@ -227,6 +312,8 @@ class MACoordinator(DataUpdateCoordinator[Status]):
                 status = batch.result
         except Exception as exc:
             self.duration_ms = round((monotonic() - started) * 1000)
+            self.quality.record(False, self.duration_ms, self.link_losses)
+            self._off_step = 0
             self.failures += 1
             delay = min(MAX_INTERVAL, self._base_interval * 2 ** min(self.failures, 8))
             self._record_panel_response(exc if isinstance(exc, MAPanelError) else None)
@@ -254,7 +341,10 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         self.duration_ms = round((monotonic() - started) * 1000)
 
         self.failures = 0
-        self.update_interval = timedelta(seconds=self._base_interval)
+        self.quality.record(True, self.duration_ms, self.link_losses)
+        self.update_interval = timedelta(
+            seconds=self._next_delay(status.operation_mode, batch is not None)
+        )
         self._record_panel_response(None)
         self.last_success = datetime.now(UTC)
         self.last_error = None
