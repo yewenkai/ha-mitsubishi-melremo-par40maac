@@ -42,6 +42,7 @@ async def async_get_config_entry_diagnostics(
             "firmware_version": coordinator.firmware_version,
             "software_version": coordinator.software_version,
             "last_update_success": coordinator.last_update_success,
+            "state_cached": coordinator.cached_after_failure,
             "last_error": coordinator.last_error,
             "last_control": coordinator.last_control,
             "consecutive_failures": coordinator.failures,

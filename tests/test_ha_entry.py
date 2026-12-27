@@ -43,9 +43,13 @@ async def test_ha_entry_smoke(tmp_path, fault, hybrid):
             data={"pin": "0000"},
             unique_id="aa:bb:cc:dd:ee:ff",
             discovery_keys=MappingProxyType({}),
-            options={"adaptive_polling": True, "hybrid_connection": True}
+            options={
+                "adaptive_polling": True,
+                "hybrid_connection": True,
+                "persistent_connection": False,
+            }
             if hybrid
-            else {"persistent_connection": True},
+            else {},
             state=ConfigEntryState.SETUP_IN_PROGRESS,
         )
         assert config_flow.MAConfigFlow.async_supports_options_flow(entry)

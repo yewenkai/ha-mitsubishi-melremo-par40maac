@@ -7,7 +7,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from .const import CONF_INTERVAL, DEFAULT_SCAN_INTERVAL
+from .const import CONF_INTERVAL, CONF_PERSISTENT, DEFAULT_SCAN_INTERVAL
 from .coordinator import MACoordinator
 from .models import MAConfig, MAConfigEntry, MAConfigEntryRuntimeData
 
@@ -18,6 +18,17 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
 ]
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:
+    """Enable persistent BLE once on upgrade. Respect subsequent opt-outs."""
+    if entry.version != 1:
+        return False
+    if entry.minor_version < 2:
+        hass.config_entries.async_update_entry(
+            entry, minor_version=2, options={**entry.options, CONF_PERSISTENT: True}
+        )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MAConfigEntry) -> bool:

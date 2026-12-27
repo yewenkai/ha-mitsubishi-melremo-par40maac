@@ -123,7 +123,7 @@
         "title": "面板连接设置",
         "description": "长连接可缩短响应时间，但会占用蓝牙连接槽位，可能影响手机 MELRemo 连接。使用手机前可关闭此选项。",
         "data": {
-          "adaptive_polling": "自适应错峰轮询（关机后 1、2、5 分钟）",
+          "adaptive_polling": "自适应错峰轮询（关机后每 30 秒读取状态）",
           "hybrid_connection": "控制后复用连接 60 秒（长连接优先）",
           "persistent_connection": "保持蓝牙长连接",
           "poll_interval": "轮询间隔（5 至 60 秒）",

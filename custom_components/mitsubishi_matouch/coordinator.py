@@ -32,11 +32,14 @@ from .models import MAConfigEntry
 from .quality import Quality
 
 _LOGGER = logging.getLogger(__name__)
-CONTROL_DEBOUNCE_SECONDS = 0.25
+CONTROL_DEBOUNCE_SECONDS = 0.1
 POLL_TIMEOUT = 45
 MAX_INTERVAL = 300
 VERIFY_DELAY = 0.5
-OFF_DELAYS = (60, 120, 300)
+OFF_INTERVAL = 30
+BACKGROUND_TIMEOUT = 10
+FAST_RETRIES = (5, 10, 20, 40, 80, 160)
+MAX_CACHE_AGE = 90
 HYBRID_SECONDS = 60
 POLL_SPACING = 0.5
 
@@ -77,13 +80,15 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         )
         self._thermostat = Thermostat(pin=int(pin, 16), ble_device=ble_device)
         self.persistent = getattr(config_entry, "options", {}).get(
-            CONF_PERSISTENT, False
+            CONF_PERSISTENT, True
         )
         self._thermostat.persistent = self.persistent
         options = getattr(config_entry, "options", {})
         self.adaptive = options.get(CONF_ADAPTIVE, False)
         self.hybrid = options.get(CONF_HYBRID, False) and not self.persistent
-        self._off_step = 0
+        self._control_pending = asyncio.Event()
+        self._last_read_at: float | None = None
+        self.cached_after_failure = False
         self.quality = Quality()
         self._thermostat.detect_capabilities = getattr(config_entry, "options", {}).get(
             CONF_CAPABILITIES, True
@@ -184,11 +189,8 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         if not self.adaptive:
             return self._base_interval
         if controlled or mode != MAOperationMode.OFF:
-            self._off_step = 0
             return 5 if controlled else self._base_interval
-        delay = OFF_DELAYS[self._off_step]
-        self._off_step = min(self._off_step + 1, len(OFF_DELAYS) - 1)
-        return delay
+        return OFF_INTERVAL
 
     async def _stagger(self):
         # Reserve only the start time, never hold a lock across BLE I/O.
@@ -197,7 +199,11 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         slot = max(now, self.hass.data.get(key, now))
         self.hass.data[key] = slot + POLL_SPACING
         if slot > now:
-            await asyncio.sleep(slot - now)
+            try:
+                async with asyncio.timeout(slot - now):
+                    await self._control_pending.wait()
+            except TimeoutError:
+                pass
 
     def _can_reuse(self):
         return (
@@ -297,14 +303,29 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         batch = self._active
         if batch is not None and batch.task is not asyncio.current_task():
             batch = None
-        if batch is None and self.adaptive:
-            await self._stagger()
+        if batch is None:
+            if self.adaptive and not self._control_pending.is_set():
+                await self._stagger()
+            # Release HA's refresh lock for a queued control. Its readback
+            # replaces this poll. Never convert a failed refresh to success.
+            if (
+                self._control_pending.is_set()
+                and self.last_update_success
+                and self.data is not None
+            ):
+                return self.data
         self.quality.phases = {}
         self._thermostat.connect_ms = self._thermostat.login_ms = None
         started = monotonic()
         try:
             try:
-                async with asyncio.timeout(POLL_TIMEOUT):
+                # Allow full setup/probing and control verification deadlines.
+                timeout = (
+                    BACKGROUND_TIMEOUT
+                    if batch is None and self.last_success
+                    else POLL_TIMEOUT
+                )
+                async with asyncio.timeout(timeout):
                     status = await self._poll(batch)
             except TimeoutError:
                 if batch is None or batch.result is None:
@@ -313,9 +334,21 @@ class MACoordinator(DataUpdateCoordinator[Status]):
         except Exception as exc:
             self.duration_ms = round((monotonic() - started) * 1000)
             self.quality.record(False, self.duration_ms, self.link_losses)
-            self._off_step = 0
             self.failures += 1
             delay = min(MAX_INTERVAL, self._base_interval * 2 ** min(self.failures, 8))
+            transient = isinstance(
+                exc, (MAConnectionException, MATimeoutException, OSError)
+            )
+            if transient and self.failures <= len(FAST_RETRIES):
+                delay = FAST_RETRIES[self.failures - 1]
+            self.cached_after_failure = (
+                transient
+                and batch is None
+                and self.failures == 1
+                and self.data is not None
+                and self._last_read_at is not None
+                and monotonic() - self._last_read_at < MAX_CACHE_AGE
+            )
             self._record_panel_response(exc if isinstance(exc, MAPanelError) else None)
             if self.panel_error:
                 delay = min(delay, 60)
@@ -346,6 +379,8 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             seconds=self._next_delay(status.operation_mode, batch is not None)
         )
         self._record_panel_response(None)
+        self.cached_after_failure = False
+        self._last_read_at = monotonic()
         self.last_success = datetime.now(UTC)
         self.last_error = None
         if batch:
@@ -365,9 +400,13 @@ class MACoordinator(DataUpdateCoordinator[Status]):
                     self._check_control_result(batch)
                 finally:
                     self._active = None
+                    if self._queued is None:
+                        self._control_pending.clear()
         finally:
             if self._queued is batch:
                 self._queued = None
+                if self._active is None:
+                    self._control_pending.clear()
 
     def _check_control_result(self, batch: _Batch) -> None:
         """Only a matching readback confirms a command, regardless of old errors."""
@@ -427,6 +466,7 @@ class MACoordinator(DataUpdateCoordinator[Status]):
             batch.task = self.config_entry.async_create_task(
                 self.hass, self._run_batch(batch), "Mitsubishi MELRemo control refresh"
             )
+        self._control_pending.set()
         batch.targets.update(changes)
         await asyncio.shield(batch.task)
 

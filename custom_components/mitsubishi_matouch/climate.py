@@ -120,6 +120,11 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
 
         self._sync_status()
 
+    @property
+    def available(self) -> bool:
+        """Keep HomeKit responsive across one transient background failure."""
+        return super().available or self.coordinator.cached_after_failure
+
     def _sync_capabilities(self):
         caps = self.coordinator.capabilities
         if caps:
@@ -220,6 +225,8 @@ class MAClimate(CoordinatorEntity[MACoordinator], ClimateEntity):
     @property
     def extra_state_attributes(self):
         status = self.coordinator.data
+        if self.coordinator.cached_after_failure:
+            return {"state_cached": True, "last_success": self.coordinator.last_success}
         if not status or not self.coordinator.last_update_success:
             return {}
         if self._attr_hvac_action is None:

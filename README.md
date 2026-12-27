@@ -136,30 +136,30 @@ The Home Assistant climate entity currently supports:
 - Fan modes: auto, quiet, low, medium, and high
 - Vane modes: auto, fixed positions 1 through 5, and swing
 
-## Upgrade and connection settings (0.10.0)
+## Upgrade and connection settings (0.11.0)
 
-Upgrade 0.9.0 in place. Keep the config entry, PIN and entity IDs. No new pairing is needed. Existing entries retain their settings. Enable the two options per panel under Configure. Newly paired entries enable both by default.
+Back up the previous folder outside `custom_components`, replace the entire `mitsubishi_matouch` directory and restart Home Assistant. The one-time upgrade enables persistent BLE even on panels where it was off. It preserves PINs, entity IDs, intervals and other options. Subsequent per-panel opt-outs survive restarts.
 
-- Adaptive polling spaces background starts by at least 0.5 s. Running panels use the configured interval. Consecutive OFF reads schedule 60, 120, then 300 s between checks, capped at 300 s. Wall controls may take around five minutes to appear. HA controls bypass the polling delay and schedule a follow-up after 5 s. Errors reset the OFF sequence and use failure backoff.
+- New entries enable persistent BLE, adaptive polling and hybrid fallback. Adaptive polling uses the configured interval while running, 30 seconds while off and a 5-second follow-up after control. With adaptive polling disabled, the configured interval applies in both states.
+- Controls wake a waiting staggered poll and replace it with the control readback. BLE operations already in progress finish first.
+- On the first background connection error or timeout, the climate entity keeps a reading less than 90 seconds old and exposes `state_cached: true`. A second failure makes it unavailable. Authentication errors, panel faults and failed controls bypass this grace period. Transport retry intervals increase from 5 to 10, 20, 40, 80, 160 and finally 300 seconds.
 - Hybrid mode retains the link for 60 s after control readback. Further controls extend it, polls do not. This can temporarily block phone access. Persistent mode takes precedence.
 
 New sensors report the adapter at the last successful read (only when a unique slot is visible) and rolling 24-hour communication success. Each refresh counts once. Control confirmation is tracked separately. Download diagnostics for sample count, mean and P95 successful duration, link losses, recent connect/login/write/read timings and observed adapter changes since setup. Reload resets metrics. Adapter addresses are excluded from diagnostics.
-
-When upgrading from 0.7.x, back up the old folder outside `custom_components`. Replace the entire `mitsubishi_matouch` folder in `/config/custom_components/`, verify that `/config/custom_components/mitsubishi_matouch/manifest.json` exists and restart Home Assistant. Keep the existing configuration entry. You normally do not need to re-enter the PIN or pair HomeKit again.
 
 Go to Settings → Devices & services → Mitsubishi MELRemo PAR-40MAAC → Configure. Saving the options reloads the selected panel.
 
 | Option | Default | Behavior |
 |---|---|---|
-| Keep the Bluetooth connection open | Off | Reuses a logged-in session, reads a characteristic about every 8 idle seconds and releases the link after about 75 seconds without polls. This occupies a BLE slot and may prevent the MELRemo phone app from connecting. |
+| Keep the Bluetooth connection open | On | Reuses a logged-in session, reads a characteristic about every 8 idle seconds and releases the link after about 75 seconds without polls. This occupies a BLE slot and may prevent the MELRemo phone app from connecting. |
 | Polling interval | 10 seconds | Select 5–60 seconds. Repeated communication failures increase the interval to at most 300 seconds. Success restores your setting. |
 | Read panel capabilities on startup | On | Queries device info once during initial login. Adjusts HVAC modes, temperature step, fan and vane choices. An unsupported probe falls back to normal login. Inconclusive vane data keeps the original controls. |
 
-Start with the defaults and confirm status and HomeKit operation before trying persistent mode. Home Assistant selects an available Bluetooth route on reconnect. Previously attempted commands are never replayed.
+Disable persistent mode on selected panels if BLE slots run out. Home Assistant selects an available Bluetooth route on reconnect. Previously attempted commands are never replayed.
 
 ## Control confirmation and diagnostics
 
-- Controls share a 0.25-second batching window. The last value for each setting wins. Each poll has a 45-second budget plus cleanup. A mismatch triggers another read after 0.5 seconds. A lost write response can trigger one read-only reconnection within the remaining time.
+- Controls share a 0.1-second batching window. The last value for each setting wins. Initial reads and controls have a 45-second budget. Later background reads have 10 seconds, plus cleanup. A mismatch triggers another read after 0.5 seconds. A lost write response can trigger one read-only reconnection within the remaining time.
 - Device diagnostics include the last control result, successful poll time, duration, failed poll count, advertisement signal, unexpected disconnects and capability detection. The optional advertisement source is disabled by default and can differ from the connection path. Download diagnostics to see modes, fan steps, temperature step and indoor unit count. The export excludes the PIN.
 - Panel operating state prioritizes explicit preheat, defrost, shared outdoor unit wait, cooling, heating and compressor stop requests. Normal (unspecified) does not establish compressor activity. The climate attribute `action_source` distinguishes panel feedback (`panel`), fan mode (`mode`), temperature estimates (`estimate`) and missing information (`unknown`). Verify actual compressor operation independently before relying on it for automations.
 - Panel response code shows the protocol result. `0x00` indicates successful communication. A controller in a menu may return `0x09`. Exit the menu and check the display. Repeated identical panel errors spanning at least 3 minutes trigger Persistent panel error. This diagnostic is unavailable on transport failure and clears on success. A protocol reply alone cannot establish a service code such as E4.

@@ -25,6 +25,8 @@ from .schemas import SCHEMA_BLUETOOTH, SCHEMA_USER
 class MAConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config flow for Mitsubishi MA Touch thermostats."""
 
+    MINOR_VERSION = 2
+
     def __init__(self) -> None:
         """Initialize the config flow."""
 
@@ -80,7 +82,7 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"MA Touch {mac_address}",
             data={"mac_address": mac_address, "pin": pin},
-            options={CONF_ADAPTIVE: True, CONF_HYBRID: True},
+            options={CONF_ADAPTIVE: True, CONF_HYBRID: True, CONF_PERSISTENT: True},
         )
 
     async def async_step_bluetooth(
@@ -140,7 +142,7 @@ class MAConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=self._discovery_info.name or f"MA Touch {mac_address}",
             data={"pin": pin},
-            options={CONF_ADAPTIVE: True, CONF_HYBRID: True},
+            options={CONF_ADAPTIVE: True, CONF_HYBRID: True, CONF_PERSISTENT: True},
         )
 
 
@@ -169,7 +171,7 @@ class PanelOptions(OptionsFlow):
                     CONF_HYBRID, default=current.get(CONF_HYBRID, False)
                 ): bool,
                 vol.Required(
-                    CONF_PERSISTENT, default=current.get(CONF_PERSISTENT, False)
+                    CONF_PERSISTENT, default=current.get(CONF_PERSISTENT, True)
                 ): bool,
                 vol.Required(
                     CONF_CAPABILITIES, default=current.get(CONF_CAPABILITIES, True)

@@ -57,6 +57,7 @@ def coordinator(monkeypatch):
         lambda *a, **kw: SimpleNamespace(rssi=-60, source="proxy"),
     )
     entry = SimpleNamespace(
+        options={"persistent_connection": False},
         async_create_task=lambda hass, coro, name: asyncio.create_task(coro),
         async_on_unload=lambda fn: None,
         runtime_data=SimpleNamespace(
@@ -195,7 +196,7 @@ async def test_poll_deadline_and_backoff(coordinator, monkeypatch):
 
     panel = coordinator._thermostat
     panel.__aenter__.side_effect = stuck
-    for delay in (20, 40, 80, 160, 300, 300):
+    for delay in (5, 10, 20, 40, 80, 160, 300, 300):
         await coordinator.async_refresh()
         assert coordinator.update_interval.total_seconds() == delay
     panel.__aenter__.side_effect = None
@@ -338,6 +339,7 @@ async def test_setup_and_unload_existing_entry(monkeypatch):
         ),
     )
     entry = SimpleNamespace(
+        options={"persistent_connection": False},
         unique_id=device.address.lower(),
         data={"pin": "0000"},
         async_on_unload=lambda fn: None,
@@ -383,7 +385,7 @@ async def test_connection_options_preserve_existing_settings():
     flow = Flow()
     form = await flow.async_step_init()
     schema = form["data_schema"]
-    assert schema({})["persistent_connection"] is False
+    assert schema({})["persistent_connection"] is True
     assert schema({})["poll_interval"] == 10
     assert not schema({})["hybrid_connection"]
     assert not schema({})["adaptive_polling"]
@@ -396,7 +398,7 @@ async def test_connection_options_preserve_existing_settings():
 
 
 @pytest.mark.asyncio
-async def test_progressive_idle_reset_and_control(coordinator, monkeypatch):
+async def test_idle_interval_recovery_and_control(coordinator, monkeypatch):
     co = coordinator
     co.hass.data = {}
     panel = co._thermostat
@@ -405,7 +407,7 @@ async def test_progressive_idle_reset_and_control(coordinator, monkeypatch):
     assert co.update_interval.total_seconds() == 10
     co.adaptive = True
     monkeypatch.setattr(module, "POLL_SPACING", 0)
-    for delay in [60, 120, 300, 300]:
+    for delay in [30] * 4:
         await co.async_refresh()
         assert co.update_interval.total_seconds() == delay
     panel.async_get_status.return_value = status(HEAT)
@@ -418,7 +420,7 @@ async def test_progressive_idle_reset_and_control(coordinator, monkeypatch):
         MAConnectionException(),
         status(OFF),
     ]
-    for delay in [60, 20, 60]:
+    for delay in [30, 5, 30]:
         await co.async_refresh()
         assert co.update_interval.total_seconds() == delay
     assert co.success_rate == 90
@@ -429,11 +431,11 @@ async def test_shared_stagger_skips_controls(coordinator, monkeypatch):
     coordinator.hass.data = {}
     coordinator.adaptive = True
     monkeypatch.setattr(module, "monotonic", lambda: 10)
-    sleep = AsyncMock()
-    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    wait = AsyncMock()
+    monkeypatch.setattr(coordinator._control_pending, "wait", wait)
     await coordinator.async_refresh()
     await coordinator.async_refresh()
-    sleep.assert_awaited_once_with(0.5)
+    wait.assert_awaited_once_with()
     await coordinator.async_set_operation_mode(HEAT)
     assert coordinator.hass.data["mitsubishi_matouch_next_poll"] == 11
 
@@ -569,3 +571,118 @@ async def test_renamed_bluetooth_panel_guard():
     assert await flow.async_step_bluetooth(info) == "confirm"
     assert flow.context["title_placeholders"] == {"name": info.name}
     flow.async_set_unique_id.assert_awaited_once_with("28:e9:8e:dd:ee:ff")
+
+
+@pytest.mark.asyncio
+async def test_upgrade_enables_persistent_once():
+    import custom_components.mitsubishi_matouch as integration
+    from custom_components.mitsubishi_matouch.config_flow import MAConfigFlow
+
+    options = {
+        "persistent_connection": False,
+        "poll_interval": 20,
+        "adaptive_polling": True,
+        "custom": 7,
+    }
+    entry = SimpleNamespace(version=1, minor_version=1, options=options)
+    update = MagicMock()
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=update))
+    assert await integration.async_migrate_entry(hass, entry)
+    update.assert_called_once_with(
+        entry, minor_version=2, options={**options, "persistent_connection": True}
+    )
+    entry.minor_version = MAConfigFlow.MINOR_VERSION
+    assert await integration.async_migrate_entry(hass, entry)
+    assert update.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_control_wakes_staggered_poll(coordinator):
+    co = coordinator
+    co.adaptive = True
+    co.hass.data = {"mitsubishi_matouch_next_poll": module.monotonic() + 20}
+    poll = asyncio.create_task(co.async_refresh())
+    await asyncio.sleep(0)
+    assert not poll.done()
+    await asyncio.wait_for(asyncio.gather(poll, co.async_set_operation_mode(HEAT)), 1)
+    assert not co._control_pending.is_set()
+    co._thermostat.async_get_status.assert_awaited_once()
+    co._thermostat.async_apply_controls.assert_awaited_once()
+    assert co.last_control == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_transient_cache_only_once(coordinator):
+    from custom_components.mitsubishi_matouch.climate import MAClimate
+
+    co = coordinator
+    await co.async_refresh()
+    entity = MAClimate(co)
+    co._thermostat.async_get_status.side_effect = MAConnectionException()
+    await co.async_refresh()
+    assert entity.available and entity.extra_state_attributes["state_cached"]
+    assert not co.last_update_success and co.update_interval.total_seconds() == 5
+    await co.async_refresh()
+    assert not entity.available
+    co._thermostat.async_get_status.side_effect = None
+    await co.async_refresh()
+    assert entity.available and not co.cached_after_failure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [module.MAPanelError(9), module.MAAuthException(), MAConnectionException()]
+)
+async def test_fault_or_stale_read_unavailable(coordinator, error):
+    from custom_components.mitsubishi_matouch.climate import MAClimate
+
+    await coordinator.async_refresh()
+    if isinstance(error, MAConnectionException):
+        coordinator._last_read_at -= 91
+    coordinator._thermostat.async_get_status.side_effect = error
+    await coordinator.async_refresh()
+    assert not MAClimate(coordinator).available
+
+
+@pytest.mark.asyncio
+async def test_off_polls_and_first_control_share_authenticated_session(
+    coordinator, monkeypatch
+):
+    from custom_components.mitsubishi_matouch.btmatouch import thermostat
+
+    co = coordinator
+    clock = 1000
+    monkeypatch.setattr(thermostat, "monotonic", lambda: clock)
+    monkeypatch.setattr(module, "monotonic", lambda: clock)
+    co.hass.data = {}
+    co.adaptive = True
+    panel = co._thermostat = thermostat.Thermostat(
+        0, SimpleNamespace(address=co._mac_address)
+    )
+    panel.persistent = co.persistent = True
+
+    async def connect():
+        panel._conn = SimpleNamespace(is_connected=True, disconnect=AsyncMock())
+
+    panel.async_connect = AsyncMock(side_effect=connect)
+    panel.async_login = AsyncMock()
+    panel.async_logout = AsyncMock()
+    panel.async_get_status = AsyncMock(return_value=status(OFF))
+    panel.async_apply_controls = AsyncMock()
+    try:
+        for _ in range(121):
+            await co.async_refresh()
+            assert co.update_interval.total_seconds() == 30
+            assert panel.ready
+            clock += 30
+        panel.async_apply_controls.assert_not_awaited()
+        panel.async_get_status.return_value = status(HEAT)
+        await co.async_set_operation_mode(HEAT)
+        panel.async_apply_controls.assert_awaited_once()
+        panel.async_connect.assert_awaited_once()
+        panel.async_login.assert_awaited_once()
+        assert co.last_control == "confirmed"
+        assert co.update_interval.total_seconds() == 5
+    finally:
+        await co.async_shutdown()
+    assert not panel.ready
